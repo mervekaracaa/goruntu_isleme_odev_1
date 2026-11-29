@@ -1,0 +1,204 @@
+%%writefile /content/sparse_stereo.cpp
+#include <iostream>
+#include <cmath>
+#include <limits>
+#include <chrono>
+#include <opencv2/opencv.hpp>
+
+// Yalnizca kenar maskesi (edgeMask > 0) uzerindeki pikseller icin blok eslestirme
+cv::Mat computeSparseStereoSAD(
+    const cv::Mat& left,
+    const cv::Mat& right,
+    const cv::Mat& edgeMask,
+    int blockSize = 7,
+    int maxDisparity = 64,
+    int maxCostPerPixel = 35
+) {
+    CV_Assert(!left.empty() && !right.empty() && !edgeMask.empty());
+    CV_Assert(left.size() == right.size() && left.size() == edgeMask.size());
+
+    int rows = left.rows;
+    int cols = left.cols;
+    int half = blockSize / 2;
+    int windowArea = blockSize * blockSize;
+    long long costThreshold = static_cast<long long>(maxCostPerPixel) * windowArea;
+
+    cv::Mat sparseDisp = cv::Mat::zeros(rows, cols, CV_8U);
+
+    for (int y = half; y < rows - half; ++y) {
+        const uchar* maskRow = edgeMask.ptr<uchar>(y);
+        for (int x = half + maxDisparity; x < cols - half; ++x) {
+            // Sadece kenar piksellerini isle
+            if (maskRow[x] == 0) {
+                continue;
+            }
+
+            int bestD = 0;
+            long long minCost = std::numeric_limits<long long>::max();
+
+            for (int d = 0; d < maxDisparity; ++d) {
+                long long sad = 0;
+                for (int wy = -half; wy <= half; ++wy) {
+                    const uchar* rL = left.ptr<uchar>(y + wy);
+                    const uchar* rR = right.ptr<uchar>(y + wy);
+                    for (int wx = -half; wx <= half; ++wx) {
+                        sad += std::abs(
+                            static_cast<int>(rL[x + wx]) - static_cast<int>(rR[(x - d) + wx])
+                        );
+                    }
+                }
+                if (sad < minCost) {
+                    minCost = sad;
+                    bestD = d;
+                }
+            }
+
+            // Gürültülü/hatalı kenar eşleşmelerini elemek icin maliyet esigi
+            if (minCost <= costThreshold) {
+                sparseDisp.at<uchar>(y, x) = static_cast<uchar>(bestD);
+            }
+        }
+    }
+
+    return sparseDisp;
+}
+
+// Kiyaslama icin yogun (dense) SAD blok eslestirme
+cv::Mat computeDenseStereoSAD(
+    const cv::Mat& left,
+    const cv::Mat& right,
+    int blockSize = 7,
+    int maxDisparity = 64
+) {
+    int rows = left.rows;
+    int cols = left.cols;
+    int half = blockSize / 2;
+    cv::Mat denseDisp = cv::Mat::zeros(rows, cols, CV_8U);
+
+    for (int y = half; y < rows - half; ++y) {
+        for (int x = half + maxDisparity; x < cols - half; ++x) {
+            int bestD = 0;
+            long long minCost = std::numeric_limits<long long>::max();
+
+            for (int d = 0; d < maxDisparity; ++d) {
+                long long sad = 0;
+                for (int wy = -half; wy <= half; ++wy) {
+                    const uchar* rL = left.ptr<uchar>(y + wy);
+                    const uchar* rR = right.ptr<uchar>(y + wy);
+                    for (int wx = -half; wx <= half; ++wx) {
+                        sad += std::abs(
+                            static_cast<int>(rL[x + wx]) - static_cast<int>(rR[(x - d) + wx])
+                        );
+                    }
+                }
+                if (sad < minCost) {
+                    minCost = sad;
+                    bestD = d;
+                }
+            }
+            denseDisp.at<uchar>(y, x) = static_cast<uchar>(bestD);
+        }
+    }
+    return denseDisp;
+}
+
+int main() {
+    cv::Mat left = cv::imread("/content/scene1.row3.col1.ppm", cv::IMREAD_GRAYSCALE);
+    cv::Mat right = cv::imread("/content/scene1.row3.col3.ppm", cv::IMREAD_GRAYSCALE);
+
+    if (left.empty() || right.empty()) {
+        std::cerr << "HATA: Goruntuler okunamadi!" << std::endl;
+        return 1;
+    }
+
+    // 1. Kenar tespiti (GaussianBlur + Canny)
+    cv::Mat blurred, edges;
+    cv::GaussianBlur(left, blurred, cv::Size(3, 3), 1.0);
+    cv::Canny(blurred, edges, 60, 140);
+    cv::imwrite("/content/canny_edges.png", edges);
+
+    const int blockSize = 7;
+    const int maxDisparity = 64;
+
+    // 2. Seyrek (Sparse) stereo suresi ve hesaplamasi
+    auto t0 = std::chrono::high_resolution_clock::now();
+    cv::Mat sparseRaw = computeSparseStereoSAD(left, right, edges, blockSize, maxDisparity, 35);
+    auto t1 = std::chrono::high_resolution_clock::now();
+    double sparseMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    // 3. Yogun (Dense) stereo suresi ve hesaplamasi
+    auto t2 = std::chrono::high_resolution_clock::now();
+    cv::Mat denseRaw = computeDenseStereoSAD(left, right, blockSize, maxDisparity);
+    auto t3 = std::chrono::high_resolution_clock::now();
+    double denseMs = std::chrono::duration<double, std::milli>(t3 - t2).count();
+
+    int totalPixels = left.rows * left.cols;
+    int edgePixels = cv::countNonZero(edges);
+    int matchedEdgePixels = cv::countNonZero(sparseRaw);
+
+    std::cout << "Toplam piksel: " << totalPixels << std::endl;
+    std::cout << "Kenar pikseli: " << edgePixels
+              << " (%" << (100.0 * edgePixels / totalPixels) << ")" << std::endl;
+    std::cout << "Eslesen kenar pikseli: " << matchedEdgePixels << std::endl;
+    std::cout << "Seyrek (Sparse) Stereo Sure: " << sparseMs << " ms" << std::endl;
+    std::cout << "Yogun  (Dense)  Stereo Sure: " << denseMs << " ms" << std::endl;
+    std::cout << "Hizlanma orani: " << (denseMs / sparseMs) << "x" << std::endl;
+
+    // Gorsellestirme: Kenar olmayan yerleri siyah tutarak sadece kenar disparity'lerini renklendir
+    cv::Mat sparseNorm, sparseColor;
+    cv::normalize(sparseRaw, sparseNorm, 0, 255, cv::NORM_MINMAX, CV_8U);
+    cv::applyColorMap(sparseNorm, sparseColor, cv::COLORMAP_JET);
+    sparseColor.setTo(cv::Scalar(0, 0, 0), sparseRaw == 0);
+
+    // Kenarlari daha net gormek icin hafif kalinlastirma (dilate - sadece gorsellestirme amacli)
+    cv::Mat sparseVis;
+    cv::dilate(sparseColor, sparseVis, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(2, 2)));
+
+    cv::Mat denseNorm, denseColor;
+    cv::normalize(denseRaw, denseNorm, 0, 255, cv::NORM_MINMAX, CV_8U);
+    cv::applyColorMap(denseNorm, denseColor, cv::COLORMAP_JET);
+
+    cv::imwrite("/content/sparse_disparity.png", sparseVis);
+    cv::imwrite("/content/dense_disparity_cmp.png", denseColor);
+
+    return 0;
+}
+
+
+
+
+%%bash
+set -e
+if [ ! -f /usr/include/opencv4/opencv2/opencv.hpp ] && [ ! -f /usr/local/include/opencv4/opencv2/opencv.hpp ]; then
+    apt-get update -qq && apt-get install -y -qq libopencv-dev
+fi
+g++ -O3 -std=c++17 /content/sparse_stereo.cpp -o /content/sparse_stereo $(pkg-config --cflags --libs opencv4 2>/dev/null || echo "-I/usr/include/opencv4 -lopencv_core -lopencv_imgproc -lopencv_imgcodecs")
+/content/sparse_stereo
+
+
+
+  import cv2
+from matplotlib import pyplot as plt
+
+edges = cv2.imread("/content/canny_edges.png", cv2.IMREAD_GRAYSCALE)
+sparse_img = cv2.imread("/content/sparse_disparity.png")
+dense_img = cv2.imread("/content/dense_disparity_cmp.png")
+
+assert edges is not None and sparse_img is not None and dense_img is not None, "Cikti gorselleri bulunamadi."
+
+fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+
+axes[0].imshow(edges, cmap="gray")
+axes[0].set_title("1. Canny Kenar Maskesi")
+axes[0].axis("off")
+
+axes[1].imshow(cv2.cvtColor(sparse_img, cv2.COLOR_BGR2RGB))
+axes[1].set_title("2. Seyrek (Sparse) Stereo Haritasi")
+axes[1].axis("off")
+
+axes[2].imshow(cv2.cvtColor(dense_img, cv2.COLOR_BGR2RGB))
+axes[2].set_title("3. Yogun (Dense) Stereo Haritasi")
+axes[2].axis("off")
+
+plt.tight_layout()
+plt.show()
