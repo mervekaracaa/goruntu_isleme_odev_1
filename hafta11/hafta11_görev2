@@ -1,0 +1,82 @@
+%%writefile /content/gorev_11_2.cpp
+#include <iostream>
+#include <string>
+#include <opencv2/opencv.hpp>
+
+int main(int argc, char** argv) {
+    std::string inputPath = (argc >= 2) ? argv[1] : "/content/images-2.jpeg";
+    std::string outputPath = "/content/cikti_11_2_lbp.png";
+
+    // Girdiyi tek kanalli (gri tonlama) olarak oku
+    cv::Mat gray = cv::imread(inputPath, cv::IMREAD_GRAYSCALE);
+    if (gray.empty()) {
+        std::cerr << "Goruntu okunamadi: " << inputPath << std::endl;
+        return 1;
+    }
+
+    int rows = gray.rows;
+    int cols = gray.cols;
+
+    // Sinir pikselleri icin yansitma ile 1 piksel dolgu (padding)
+    cv::Mat padded;
+    cv::copyMakeBorder(gray, padded, 1, 1, 1, 1, cv::BORDER_REFLECT_101);
+
+    cv::Mat lbpImage(rows, cols, CV_8UC1);
+
+    // 3x3 komsulukta saat yonunde 8 komsu ofsetleri (sol-ustten baslar)
+    const int dr[8] = {-1, -1, -1,  0,  1,  1,  1,  0};
+    const int dc[8] = {-1,  0,  1,  1,  1,  0, -1, -1};
+
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            int pr = r + 1;
+            int pc = c + 1;
+            uchar center = padded.at<uchar>(pr, pc);
+            uchar code = 0;
+
+            for (int i = 0; i < 8; ++i) {
+                uchar neighbor = padded.at<uchar>(pr + dr[i], pc + dc[i]);
+                if (neighbor >= center) {
+                    code |= (1 << (7 - i));
+                }
+            }
+
+            lbpImage.at<uchar>(r, c) = code;
+        }
+    }
+
+    cv::imwrite(outputPath, lbpImage);
+    std::cout << "LBP oznitelik resmi kaydedildi: " << outputPath << std::endl;
+    return 0;
+}
+
+
+
+
+
+%%bash
+g++ -std=c++17 /content/gorev_11_2.cpp -o /content/gorev_11_2 $(pkg-config --cflags --libs opencv4)
+/content/gorev_11_2 /content/images-2.jpeg
+
+
+
+
+  import cv2
+import matplotlib.pyplot as plt
+
+girdi = cv2.imread("/content/images-2.jpeg", cv2.IMREAD_GRAYSCALE)
+lbp = cv2.imread("/content/cikti_11_2_lbp.png", cv2.IMREAD_GRAYSCALE)
+
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.imshow(girdi, cmap="gray")
+plt.title("Orijinal (Gri Tonlama)")
+plt.axis("off")
+
+plt.subplot(1, 2, 2)
+plt.imshow(lbp, cmap="gray")
+plt.title("LBP Oznitelik Resmi")
+plt.axis("off")
+
+plt.tight_layout()
+plt.show()
