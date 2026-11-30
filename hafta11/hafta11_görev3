@@ -1,0 +1,156 @@
+%%writefile /content/gorev_11_3.cpp
+#include <iostream>
+#include <string>
+#include <vector>
+#include <cmath>
+#include <algorithm>
+#include <opencv2/opencv.hpp>
+
+int main(int argc, char** argv) {
+    std::string inputPath = (argc >= 2) ? argv[1] : "/content/images-2.jpeg";
+    std::string outputPath = "/content/cikti_11_3_hog.png";
+    const int cellSize = 8;
+    const int numBins = 9; // 0..180 derece arasinda 20 derecelik 9 sele
+
+    cv::Mat gray = cv::imread(inputPath, cv::IMREAD_GRAYSCALE);
+    if (gray.empty()) {
+        std::cerr << "Goruntu okunamadi: " << inputPath << std::endl;
+        return 1;
+    }
+
+    // Tam hucrelere bolunebilmesi icin boyutlari cellSize katina yuvarla
+    int croppedCols = (gray.cols / cellSize) * cellSize;
+    int croppedRows = (gray.rows / cellSize) * cellSize;
+    if (croppedCols < cellSize || croppedRows < cellSize) {
+        std::cerr << "Goruntu boyutu hucre boyutu icin cok kucuk." << std::endl;
+        return 1;
+    }
+
+    cv::Mat img = gray(cv::Rect(0, 0, croppedCols, croppedRows));
+    cv::Mat floatImg;
+    img.convertTo(floatImg, CV_32F, 1.0 / 255.0);
+
+    // Yatay ve dikey gradyanlar
+    cv::Mat gx, gy;
+    cv::Sobel(floatImg, gx, CV_32F, 1, 0, 1);
+    cv::Sobel(floatImg, gy, CV_32F, 0, 1, 1);
+
+    // Gradyan buyuklugu ve acisi (0..180 derece)
+    cv::Mat mag, angle;
+    cv::cartToPolar(gx, gy, mag, angle, true);
+    for (int r = 0; r < angle.rows; ++r) {
+        float* angPtr = angle.ptr<float>(r);
+        for (int c = 0; c < angle.cols; ++c) {
+            if (angPtr[c] >= 180.0f) {
+                angPtr[c] -= 180.0f;
+            }
+        }
+    }
+
+    int gridRows = croppedRows / cellSize;
+    int gridCols = croppedCols / cellSize;
+
+    // [gridRows][gridCols][numBins] hucre histogramlari
+    std::vector<std::vector<std::vector<float>>> hist(
+        gridRows, std::vector<std::vector<float>>(gridCols, std::vector<float>(numBins, 0.0f)));
+
+    for (int r = 0; r < croppedRows; ++r) {
+        const float* mPtr = mag.ptr<float>(r);
+        const float* aPtr = angle.ptr<float>(r);
+        int cellR = std::min(r / cellSize, gridRows - 1);
+
+        for (int c = 0; c < croppedCols; ++c) {
+            int cellC = std::min(c / cellSize, gridCols - 1);
+            float mVal = mPtr[c];
+            float aVal = aPtr[c]; // 0..180
+
+            // Sele merkezleri: 10, 30, ..., 170 derece (20 derece aralıklı)
+            float binPos = (aVal / 20.0f) - 0.5f;
+            int b0 = static_cast<int>(std::floor(binPos));
+            float frac = binPos - static_cast<float>(b0);
+
+            int bin0 = ((b0 % numBins) + numBins) % numBins;
+            int bin1 = (bin0 + 1) % numBins;
+
+            hist[cellR][cellC][bin0] += mVal * (1.0f - frac);
+            hist[cellR][cellC][bin1] += mVal * frac;
+        }
+    }
+
+    // HOG oznitelik haritasini ciz
+    cv::Mat hogVis = cv::Mat::zeros(croppedRows, croppedCols, CV_8UC1);
+    float maxVal = 1e-6f;
+    for (int gr = 0; gr < gridRows; ++gr) {
+        for (int gc = 0; gc < gridCols; ++gc) {
+            for (int b = 0; b < numBins; ++b) {
+                maxVal = std::max(maxVal, hist[gr][gc][b]);
+            }
+        }
+    }
+
+    float radius = cellSize * 0.45f;
+    for (int gr = 0; gr < gridRows; ++gr) {
+        float cy = gr * cellSize + cellSize * 0.5f;
+        for (int gc = 0; gc < gridCols; ++gc) {
+            float cx = gc * cellSize + cellSize * 0.5f;
+
+            for (int b = 0; b < numBins; ++b) {
+                float strength = hist[gr][gc][b] / maxVal;
+                if (strength < 0.05f) continue;
+
+                // Gradyan acisina dik kenar yonelimi icin +90 derece ekle
+                double rad = ((b * 20.0 + 10.0 + 90.0) * CV_PI) / 180.0;
+                double dx = std::cos(rad) * radius;
+                double dy = std::sin(rad) * radius;
+
+                cv::Point p1(cvRound(cx - dx), cvRound(cy - dy));
+                cv::Point p2(cvRound(cx + dx), cvRound(cy + dy));
+                int intensity = std::min(255, cvRound(strength * 255.0f * 2.5f));
+                cv::line(hogVis, p1, p2, cv::Scalar(intensity), 1, cv::LINE_AA);
+            }
+        }
+    }
+
+    cv::imwrite(outputPath, hogVis);
+    std::cout << "HOG oznitelik resmi kaydedildi: " << outputPath
+              << " (" << croppedCols << "x" << croppedRows << ")" << std::endl;
+    return 0;
+}
+
+
+
+
+
+
+%%bash
+g++ -std=c++17 /content/gorev_11_3.cpp -o /content/gorev_11_3 $(pkg-config --cflags --libs opencv4)
+/content/gorev_11_3 /content/images-2.jpeg
+
+
+
+
+
+
+  import cv2
+import matplotlib.pyplot as plt
+
+girdi = cv2.imread("/content/images-2.jpeg", cv2.IMREAD_GRAYSCALE)
+hog_img = cv2.imread("/content/cikti_11_3_hog.png", cv2.IMREAD_GRAYSCALE)
+
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.imshow(girdi, cmap="gray")
+plt.title("Orijinal Goruntu")
+plt.axis("off")
+
+plt.subplot(1, 2, 2)
+plt.imshow(hog_img, cmap="gray")
+plt.title("HOG Oznitelik Haritasi (8x8 Hucre, 9 Sele)")
+plt.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+
+
+  
