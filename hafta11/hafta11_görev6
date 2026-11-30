@@ -1,0 +1,45 @@
+# 11. Hafta - Görev 6: Öznitelik Çıkarım Yöntemlerinin Karşılaştırması
+
+Bu bölümde **FAST**, **BRIEF**, **ORB**, **HOG**, **SIFT**, **LBP** ve **Color Histogram** öznitelik çıkarım yöntemlerinin avantaj ve dezavantajları özetlenmiştir.
+
+## Yöntem Bazlı Avantaj ve Dezavantajlar
+
+* **FAST (Features from Accelerated Segment Test)**
+  * **Avantajları:** Çevre piksel çemberindeki parlaklık karşılaştırmalarına dayandığı için çok hızlı çalışır; gerçek zamanlı video ve kaynak kısıtlı sistemlerde köşe tespiti için uygundur.
+  * **Dezavantajları:** Yönelim ve çok ölçekli piramit yapısı tek başına yoktur; ölçek ve döndürme değişimlerine dayanıklılığı sınırlıdır, gürültülü görüntülerde fazla anahtar nokta üretebilir ve kendi başına tanımlayıcı (descriptor) üretmez.
+
+* **BRIEF (Binary Robust Independent Elementary Features)**
+  * **Avantajları:** Yumuşatılmış yamalar üzerinde seçilen piksel çiftlerinin yoğunluk karşılaştırmasıyla kısa ikili (binary) vektörler üretir; bellek kullanımı düşüktür ve eşleştirmede Hamming mesafesi ile hızlı karşılaştırma sağlar.
+  * **Dezavantajları:** Dönme ve ölçek değişimine dayanıklı değildir; görüntü döndürüldüğünde eşleşme başarımı düşer ve genellikle ayrı bir anahtar nokta dedektörü ile birlikte kullanılır.
+
+* **ORB (Oriented FAST and Rotated BRIEF)**
+  * **Avantajları:** FAST köşe tespitini yoğunluk ağırlık merkezi ile yönelim atayarak ve döndürülmüş BRIEF tanımlayıcılarıyla birleştirir; SIFT'e göre çok daha hızlıdır, açık kaynaklıdır ve ikili tanımlayıcılarıyla hızlı eşleştirme sunar.
+  * **Dezavantajları:** Aşırı ölçek farklarında, ciddi bakış açısı değişimlerinde veya çok düşük kontrastlı/bulanık görüntülerde SIFT kadar güçlü ayırt edicilik sağlamayabilir.
+
+* **HOG (Histogram of Oriented Gradients)**
+  * **Avantajları:** Hücre ve blok düzeyinde gradyan yönelim histogramları ve kontrast normalizasyonu ile yerel kenar ve şekil yapısını iyi temsil eder; aydınlatma değişimlerine kısmen dayanıklıdır ve şekil/nesne algılamada etkilidir.
+  * **Dezavantajları:** Renk bilgisini ve ince doku desenlerini doğrudan içermez; büyük ölçek ve döndürme değişimlerine karşı doğrudan değişmez değildir ve yüksek boyutlu vektörler üretebilir.
+
+* **SIFT (Scale-Invariant Feature Transform)**
+  * **Avantajları:** Farklı ölçek (DoG) ve yönelim ataması sayesinde ölçek değişimine ve düzlem içi döndürmeye güçlü dayanıklılık gösterir; 128 boyutlu kayan noktalı tanımlayıcıları yüksek ayırt edicilik sunar ve kısmi tıkanmalarda başarılıdır.
+  * **Dezavantajları:** Hesaplama ve bellek maliyeti yüksektir; gerçek zamanlı veya kısıtlı donanımlarda ORB ve FAST/BRIEF kadar hızlı değildir.
+
+* **LBP (Local Binary Patterns)**
+  * **Avantajları:** Komşuluk piksel karşılaştırmalarıyla yerel dokuyu kompakt biçimde özetler; monoton parlaklık değişimlerine dayanıklıdır, hesaplaması kolaydır ve doku/yüz analizinde etkilidir.
+  * **Dezavantajları:** Temel formunda döndürme ve ölçek değişimine duyarlıdır; histogram toplama sırasında uzamsal konum bilgisi kısmen kaybolur ve düz alanlarda gürültüye hassaslaşabilir.
+
+* **Color Histogram**
+  * **Avantajları:** Hesaplaması son derece hızlıdır; döndürme, ölçekleme ve kısmi şekil değişimlerine karşı doğrudan dayanıklıdır ve renk dağılımının ayırt edici olduğu durumlarda pratiktir.
+  * **Dezavantajları:** Uzamsal konum ve şekil/doku bilgisini dikkate almaz (farklı sahneler aynı renk histogramını verebilir); ortam ışığı ve renk sıcaklığı değişimlerinden kolayca etkilenir.
+
+## Karşılaştırma Tablosu
+
+| Öznitelik Yöntemi | Odaklandığı Bilgi | Hız ve Maliyet | Dönme ve Ölçek Dayanımı | Temel Dezavantaj |
+| :--- | :--- | :--- | :--- | :--- |
+| **FAST** | Köşe anahtar noktaları | Çok hızlı / Düşük | Düşük | Tanımlayıcı yok; gürültüye duyarlı |
+| **BRIEF** | İkili yama karşılaştırması | Çok hızlı / Düşük | Düşük | Dönme ve ölçeğe dayanıksız |
+| **ORB** | Yönelimli köşe + ikili vektör | Hızlı / Orta-Düşük | Orta-Yüksek | Aşırı ölçek/bulanıklıkta SIFT gerisinde |
+| **HOG** | Gradyan yönelim ve şekil | Orta / Orta-Yüksek | Düşük-Orta | Renk ve ince doku detayı yok |
+| **SIFT** | Çok ölçekli anahtar nokta + 128D | Yavaş / Yüksek | Yüksek | Yüksek hesap ve bellek maliyeti |
+| **LBP** | Yerel parlaklık/doku desenleri | Hızlı / Düşük | Düşük-Orta | Uzamsal düzen ve ışık hassasiyeti |
+| **Color Histogram** | Renk kanalı dağılımı | Çok hızlı / Düşük | Geometride yüksek, ışıkta düşük | Konum ve şekil bilgisi yok |
