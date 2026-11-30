@@ -1,0 +1,80 @@
+%%writefile /content/gorev_11_4.cpp
+#include <iostream>
+#include <string>
+#include <vector>
+#include <opencv2/opencv.hpp>
+#include <opencv2/features2d.hpp>
+
+int main(int argc, char** argv) {
+    std::string inputPath = (argc >= 2) ? argv[1] : "/content/images-2.jpeg";
+    std::string outputPath = "/content/cikti_11_4_sift.png";
+
+    cv::Mat gray = cv::imread(inputPath, cv::IMREAD_GRAYSCALE);
+    if (gray.empty()) {
+        std::cerr << "Goruntu okunamadi: " << inputPath << std::endl;
+        return 1;
+    }
+
+    // SIFT dedektor ve tanimlayici olustur
+    cv::Ptr<cv::SIFT> sift = cv::SIFT::create();
+    std::vector<cv::KeyPoint> keypoints;
+    cv::Mat descriptors;
+
+    sift->detectAndCompute(gray, cv::noArray(), keypoints, descriptors);
+
+    std::cout << "Tespit edilen SIFT anahtar nokta sayisi: " << keypoints.size() << std::endl;
+    std::cout << "Tanimlayici matrisi (rows x cols): "
+              << descriptors.rows << " x " << descriptors.cols << std::endl;
+
+    // Anahtar noktalari olcek ve yonelim cemberleriyle gorsellestir
+    cv::Mat outputImg;
+    cv::drawKeypoints(
+        gray,
+        keypoints,
+        outputImg,
+        cv::Scalar::all(-1),
+        cv::DrawMatchesFlags::DRAW_RICH_KEYPOINTS
+    );
+
+    cv::imwrite(outputPath, outputImg);
+    std::cout << "SIFT oznitelik resmi kaydedildi: " << outputPath << std::endl;
+    return 0;
+}
+
+
+
+
+
+
+
+%%bash
+g++ -std=c++17 /content/gorev_11_4.cpp -o /content/gorev_11_4 $(pkg-config --cflags --libs opencv4)
+/content/gorev_11_4 /content/images-2.jpeg
+
+
+
+
+
+
+  import cv2
+import matplotlib.pyplot as plt
+
+girdi = cv2.imread("/content/images-2.jpeg", cv2.IMREAD_GRAYSCALE)
+sift_img = cv2.imread("/content/cikti_11_4_sift.png", cv2.IMREAD_COLOR)
+sift_img_rgb = cv2.cvtColor(sift_img, cv2.COLOR_BGR2RGB)
+
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.imshow(girdi, cmap="gray")
+plt.title("Orijinal Goruntu")
+plt.axis("off")
+
+plt.subplot(1, 2, 2)
+plt.imshow(sift_img_rgb)
+plt.title("SIFT Oznitelik Resmi (Olcek ve Yonelim)")
+plt.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+  
