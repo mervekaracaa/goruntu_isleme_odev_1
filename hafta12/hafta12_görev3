@@ -1,0 +1,117 @@
+import time
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+from numpy.lib.stride_tricks import sliding_window_view
+
+# Görselleri yükle
+img_A_gray = cv2.imread("/content/fikstur_A.png", cv2.IMREAD_GRAYSCALE)
+img_B_gray = cv2.imread("/content/fikstur_B.png", cv2.IMREAD_GRAYSCALE)
+img_B_col  = cv2.imread("/content/fikstur_B.png")
+templ      = cv2.imread("/content/sablon_parca.png", cv2.IMREAD_GRAYSCALE)
+
+def my_ssd(img, tpl):
+    """Saf NumPy ile SSD (OpenCV TM_SQDIFF karşılığı)."""
+    I = img.astype(np.float64)
+    T = tpl.astype(np.float64)
+    H, W = I.shape
+    h, w = T.shape
+    out_h, out_w = H - h + 1, W - w + 1
+    out = np.empty((out_h, out_w), dtype=np.float32)
+
+    for y in range(out_h):
+        # y. satırdaki tüm (h, w) pencerelerini tek seferde vektörel al
+        pencereler = sliding_window_view(I[y:y+h, :], (h, w))[0]  # (out_w, h, w)
+        fark = pencereler - T
+        out[y] = np.sum(fark * fark, axis=(1, 2))
+    return out
+
+def my_ncc(img, tpl):
+    """Saf NumPy ile Sıfır-Ortalamalı NCC (OpenCV TM_CCOEFF_NORMED karşılığı)."""
+    I = img.astype(np.float64)
+    T = tpl.astype(np.float64)
+    H, W = I.shape
+    h, w = T.shape
+    out_h, out_w = H - h + 1, W - w + 1
+    out = np.empty((out_h, out_w), dtype=np.float32)
+
+    T_sifir = T - T.mean()
+    T_norm  = np.sqrt(np.sum(T_sifir * T_sifir))
+
+    for y in range(out_h):
+        pencereler = sliding_window_view(I[y:y+h, :], (h, w))[0]  # (out_w, h, w)
+        ort = pencereler.mean(axis=(1, 2), keepdims=True)
+        P_sifir = pencereler - ort
+        pay = np.sum(P_sifir * T_sifir, axis=(1, 2))
+        P_norm = np.sqrt(np.sum(P_sifir * P_sifir, axis=(1, 2)))
+        payda = P_norm * T_norm
+        out[y] = np.where(payda > 1e-12, pay / payda, 0.0)
+    return out
+
+# --- 1. BÖLÜM: fikstur_A üzerinde OpenCV ile Piksel Farkı ve Süre Karşılaştırması ---
+t0 = time.perf_counter()
+ssd_np = my_ssd(img_A_gray, templ)
+t_ssd_np = (time.perf_counter() - t0) * 1000
+
+t0 = time.perf_counter()
+ssd_cv = cv2.matchTemplate(img_A_gray, templ, cv2.TM_SQDIFF)
+t_ssd_cv = (time.perf_counter() - t0) * 1000
+
+t0 = time.perf_counter()
+ncc_np = my_ncc(img_A_gray, templ)
+t_ncc_np = (time.perf_counter() - t0) * 1000
+
+t0 = time.perf_counter()
+ncc_cv = cv2.matchTemplate(img_A_gray, templ, cv2.TM_CCOEFF_NORMED)
+t_ncc_cv = (time.perf_counter() - t0) * 1000
+
+ssd_fark = np.abs(ssd_np - ssd_cv)
+ncc_fark = np.abs(ncc_np - ncc_cv)
+
+print("=== fikstur_A: NumPy vs OpenCV Karşılaştırması ===")
+print(f"SSD (TM_SQDIFF)       -> NumPy: {t_ssd_np:7.1f} ms | OpenCV: {t_ssd_cv:6.2f} ms | "
+      f"Ort. Fark: {ssd_fark.mean():.4f} | Maks. Fark: {ssd_fark.max():.4f}")
+print(f"NCC (TM_CCOEFF_NORMED)-> NumPy: {t_ncc_np:7.1f} ms | OpenCV: {t_ncc_cv:6.2f} ms | "
+      f"Ort. Fark: {ncc_fark.mean():.6f} | Maks. Fark: {ncc_fark.max():.6f}")
+
+# --- 2. BÖLÜM: fikstur_B (Eğimli Işık) Üzerinde my_ssd vs my_ncc ---
+ssd_B = my_ssd(img_B_gray, templ)
+ncc_B = my_ncc(img_B_gray, templ)
+
+th, tw = templ.shape
+min_loc_ssd = cv2.minMaxLoc(ssd_B)[2]  # SSD'de en düşük değer en iyi
+max_loc_ncc = cv2.minMaxLoc(ncc_B)[3]  # NCC'de en yüksek değer en iyi
+
+res_ssd_B = img_B_col.copy()
+cv2.rectangle(res_ssd_B, min_loc_ssd, (min_loc_ssd[0] + tw, min_loc_ssd[1] + th), (0, 0, 255), 3)
+
+res_ncc_B = img_B_col.copy()
+cv2.rectangle(res_ncc_B, max_loc_ncc, (max_loc_ncc[0] + tw, max_loc_ncc[1] + th), (0, 255, 0), 3)
+
+fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+axes[0, 0].imshow(ssd_B, cmap="jet")
+axes[0, 0].set_title("fikstur_B - my_ssd Skor Haritası (Düşük = İyi)")
+axes[0, 0].axis("off")
+
+axes[0, 1].imshow(ncc_B, cmap="jet")
+axes[0, 1].set_title("fikstur_B - my_ncc Skor Haritası (Yüksek = İyi)")
+axes[0, 1].axis("off")
+
+axes[1, 0].imshow(cv2.cvtColor(res_ssd_B, cv2.COLOR_BGR2RGB))
+axes[1, 0].set_title(f"my_ssd En İyi Konum: {min_loc_ssd}")
+axes[1, 0].axis("off")
+
+axes[1, 1].imshow(cv2.cvtColor(res_ncc_B, cv2.COLOR_BGR2RGB))
+axes[1, 1].set_title(f"my_ncc En İyi Konum: {max_loc_ncc}")
+axes[1, 1].axis("off")
+
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+=== fikstur_A: NumPy vs OpenCV Karşılaştırması ===
+SSD (TM_SQDIFF)       -> NumPy:  5172.3 ms | OpenCV:  20.05 ms | Ort. Fark: 0.0085 | Maks. Fark: 2.0000
+NCC (TM_CCOEFF_NORMED)-> NumPy:  7059.2 ms | OpenCV:   9.06 ms | Ort. Fark: 0.000002 | Maks. Fark: 0.000050
