@@ -1,106 +1,59 @@
-%%writefile /content/fikstur_tm.cpp
-#include <iostream>
-#include <vector>
-#include <string>
-#include <opencv2/opencv.hpp>
-
-int main() {
-    cv::Mat img_color = cv::imread("/content/fikstur_A.png", cv::IMREAD_COLOR);
-    cv::Mat img_gray  = cv::imread("/content/fikstur_A.png", cv::IMREAD_GRAYSCALE);
-    cv::Mat templ     = cv::imread("/content/sablon_parca.png", cv::IMREAD_GRAYSCALE);
-
-    if (img_gray.empty() || templ.empty()) {
-        std::cerr << "Hata: fikstur_A.png veya sablon_parca.png bulunamadi!" << std::endl;
-        return -1;
-    }
-
-    std::vector<std::pair<std::string, int>> yontemler = {
-        {"TM_SQDIFF",        cv::TM_SQDIFF},
-        {"TM_SQDIFF_NORMED", cv::TM_SQDIFF_NORMED},
-        {"TM_CCORR",         cv::TM_CCORR},
-        {"TM_CCORR_NORMED",  cv::TM_CCORR_NORMED},
-        {"TM_CCOEFF",        cv::TM_CCOEFF},
-        {"TM_CCOEFF_NORMED", cv::TM_CCOEFF_NORMED}
-    };
-
-    for (const auto& [ad, metod] : yontemler) {
-        cv::Mat result;
-        cv::matchTemplate(img_gray, templ, result, metod);
-
-        double minVal, maxVal;
-        cv::Point minLoc, maxLoc;
-        cv::minMaxLoc(result, &minVal, &maxVal, &minLoc, &maxLoc);
-
-        // SQDIFF yöntemlerinde en düşük (minLoc), diğerlerinde en yüksek (maxLoc) değer en iyi eşleşmedir
-        cv::Point bestLoc = (metod == cv::TM_SQDIFF || metod == cv::TM_SQDIFF_NORMED) ? minLoc : maxLoc;
-        double bestVal    = (metod == cv::TM_SQDIFF || metod == cv::TM_SQDIFF_NORMED) ? minVal : maxVal;
-
-        std::cout << ad << " -> Konum: (" << bestLoc.x << ", " << bestLoc.y
-                  << ") | Skor: " << bestVal << std::endl;
-
-        // 1. İşaretlenmiş görseli geçici klasöre kaydet
-        cv::Mat isaretli = img_color.clone();
-        cv::rectangle(
-            isaretli,
-            bestLoc,
-            cv::Point(bestLoc.x + templ.cols, bestLoc.y + templ.rows),
-            cv::Scalar(0, 255, 0),
-            3
-        );
-        cv::imwrite("/tmp/res_" + ad + ".png", isaretli);
-
-        // 2. Skor haritasını [0, 255] aralığına normalize edip kaydet
-        cv::Mat skor_haritasi;
-        cv::normalize(result, skor_haritasi, 0, 255, cv::NORM_MINMAX, CV_8U);
-        cv::imwrite("/tmp/map_" + ad + ".png", skor_haritasi);
-    }
-
-    return 0;
-}
-
-
-
-
-import subprocess
 import cv2
 import matplotlib.pyplot as plt
 
-compile_cmd = ["g++", "-std=c++17", "/content/fikstur_tm.cpp", "-o", "/tmp/fikstur_tm"] + \
-              subprocess.check_output(["pkg-config", "--cflags", "--libs", "opencv4"], text=True).split()
+img_color = cv2.imread("/content/fikstur_A.png")
+img_gray  = cv2.imread("/content/fikstur_A.png", cv2.IMREAD_GRAYSCALE)
+templ     = cv2.imread("/content/sablon_parca.png", cv2.IMREAD_GRAYSCALE)
 
-res = subprocess.run(compile_cmd, capture_output=True, text=True)
-if res.returncode != 0:
-    print("Derleme Hatası:\n", res.stderr)
-else:
-    run_res = subprocess.run(["/tmp/fikstur_tm"], capture_output=True, text=True)
-    print(run_res.stdout)
-    if run_res.stderr:
-        print(run_res.stderr)
+h, w = templ.shape
 
-    yontemler = [
-        "TM_SQDIFF", "TM_SQDIFF_NORMED",
-        "TM_CCORR", "TM_CCORR_NORMED",
-        "TM_CCOEFF", "TM_CCOEFF_NORMED"
-    ]
+yontemler = [
+    ("TM_SQDIFF",        cv2.TM_SQDIFF),
+    ("TM_SQDIFF_NORMED", cv2.TM_SQDIFF_NORMED),
+    ("TM_CCORR",         cv2.TM_CCORR),
+    ("TM_CCORR_NORMED",  cv2.TM_CCORR_NORMED),
+    ("TM_CCOEFF",        cv2.TM_CCOEFF),
+    ("TM_CCOEFF_NORMED", cv2.TM_CCOEFF_NORMED),
+]
 
-    # 6 Skor Haritası Yan Yana
-    fig, axes = plt.subplots(1, 6, figsize=(24, 4))
-    fig.suptitle("6 Farklı Yöntemin Skor Haritaları", fontsize=14)
-    for ax, ad in zip(axes, yontemler):
-        skor_map = cv2.imread(f"/tmp/map_{ad}.png", cv2.IMREAD_GRAYSCALE)
-        ax.imshow(skor_map, cmap="jet")
-        ax.set_title(ad, fontsize=10)
-        ax.axis("off")
-    plt.tight_layout()
-    plt.show()
+fig_map, axes_map = plt.subplots(1, 6, figsize=(24, 4))
+fig_res, axes_res = plt.subplots(1, 6, figsize=(24, 4))
+fig_map.suptitle("1. Görev: 6 Farklı Yöntemin Skor Haritaları", fontsize=14)
+fig_res.suptitle("1. Görev: En İyi Eşleşme Konumları", fontsize=14)
 
-    # 6 İşaretlenmiş Sonuç Görseli Yan Yana
-    fig, axes = plt.subplots(1, 6, figsize=(24, 4))
-    fig.suptitle("İşaretlenen En İyi Konumlar", fontsize=14)
-    for ax, ad in zip(axes, yontemler):
-        img = cv2.cvtColor(cv2.imread(f"/tmp/res_{ad}.png"), cv2.COLOR_BGR2RGB)
-        ax.imshow(img)
-        ax.set_title(ad, fontsize=10)
-        ax.axis("off")
-    plt.tight_layout()
-    plt.show()
+for ax_m, ax_r, (ad, metod) in zip(axes_map, axes_res, yontemler):
+    result = cv2.matchTemplate(img_gray, templ, metod)
+    min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+
+    # SQDIFF yöntemlerinde minimum, diğerlerinde maksimum en iyi eşleşmedir
+    if metod in (cv2.TM_SQDIFF, cv2.TM_SQDIFF_NORMED):
+        best_loc, best_val = min_loc, min_val
+    else:
+        best_loc, best_val = max_loc, max_val
+
+    print(f"{ad:18s} -> Konum: {best_loc} | Skor: {best_val:.4f}")
+
+    # Skor haritası
+    ax_m.imshow(result, cmap="jet")
+    ax_m.set_title(ad, fontsize=10)
+    ax_m.axis("off")
+
+    # İşaretlenmiş görsel
+    isaretli = img_color.copy()
+    cv2.rectangle(isaretli, best_loc, (best_loc[0] + w, best_loc[1] + h), (0, 255, 0), 3)
+    ax_r.imshow(cv2.cvtColor(isaretli, cv2.COLOR_BGR2RGB))
+    ax_r.set_title(ad, fontsize=10)
+    ax_r.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+
+
+
+TM_SQDIFF          -> Konum: (66, 396) | Skor: 19140.0000
+TM_SQDIFF_NORMED   -> Konum: (66, 396) | Skor: 0.0002
+TM_CCORR           -> Konum: (396, 176) | Skor: 84191776.0000
+TM_CCORR_NORMED    -> Konum: (66, 286) | Skor: 0.9999
+TM_CCOEFF          -> Konum: (176, 176) | Skor: 9637302.0000
+TM_CCOEFF_NORMED   -> Konum: (66, 396) | Skor: 0.9991
