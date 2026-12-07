@@ -1,0 +1,142 @@
+import json
+import cv2
+import numpy as np
+
+video_path = "/content/konveyor_zor.mp4"
+json_path  = "/content/konveyor_zor_dogru_cevap.json"
+
+with open(json_path, "r", encoding="utf-8") as f:
+    gt = json.load(f)
+
+gecisler_gt = gt["gecisler"]  # [{"kare": ..., "tur": "hedef"|"square"|"hex"}, ...]
+
+def zor_video_esik_analizi(templ_path, esikler, nms_esik=0.3, cizgi_x=480):
+    templ = cv2.imread(templ_path, cv2.IMREAD_GRAYSCALE)
+    th, tw = templ.shape
+
+    cap = cv2.VideoCapture(video_path)
+
+    # Her eşik için ayrı takipçi (videoyu tek seferde okumak için)
+    durumlar = {
+        e: {"aktif": {}, "next_id": 0, "gecis_kareleri": []}
+        for e in esikler
+    }
+    maks_skor_genel = -1.0
+    kare_no = 0
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        result = cv2.matchTemplate(gray, templ, cv2.TM_CCOEFF_NORMED)
+        maks_skor_genel = max(maks_skor_genel, float(result.max()))
+
+        for e in esikler:
+            st = durumlar[e]
+            ys, xs = np.where(result >= e)
+            boxes  = [[int(x), int(y), int(tw), int(th)] for x, y in zip(xs, ys)]
+            scores = [float(result[y, x]) for x, y in zip(xs, ys)]
+
+            tespitler = []
+            if boxes:
+                indices = cv2.dnn.NMSBoxes(boxes, scores, score_threshold=e, nms_threshold=nms_esik)
+                if len(indices) > 0:
+                    for i in np.array(indices).flatten():
+                        bx, by, bw, bh = boxes[i]
+                        tespitler.append((bx + bw / 2.0, by + bh / 2.0))
+
+            eslesen_idler = set()
+            for cx, cy in tespitler:
+                en_iyi_id = None
+                en_kisa = 35.0
+                for tid, bilgi in st["aktif"].items():
+                    if tid in eslesen_idler:
+                        continue
+                    dx = cx - bilgi["x"]
+                    dy = abs(cy - bilgi["y"])
+                    if -5 <= dx <= 30 and dy <= 25:
+                        dist = np.hypot(dx, dy)
+                        if dist < en_kisa:
+                            en_kisa = dist
+                            en_iyi_id = tid
+
+                if en_iyi_id is not None:
+                    onceki_x = st["aktif"][en_iyi_id]["x"]
+                    st["aktif"][en_iyi_id]["x"] = cx
+                    st["aktif"][en_iyi_id]["y"] = cy
+                    st["aktif"][en_iyi_id]["kayip"] = 0
+                    eslesen_idler.add(en_iyi_id)
+
+                    if onceki_x < cizgi_x <= cx and not st["aktif"][en_iyi_id]["sayildi"]:
+                        st["aktif"][en_iyi_id]["sayildi"] = True
+                        st["gecis_kareleri"].append(kare_no)
+                else:
+                    st["aktif"][st["next_id"]] = {"x": cx, "y": cy, "sayildi": (cx >= cizgi_x), "kayip": 0}
+                    eslesen_idler.add(st["next_id"])
+                    st["next_id"] += 1
+
+            for tid in list(st["aktif"].keys()):
+                if tid not in eslesen_idler:
+                    st["aktif"][tid]["kayip"] += 1
+                    if st["aktif"][tid]["kayip"] > 10:
+                        del st["aktif"][tid]
+
+        kare_no += 1
+
+    cap.release()
+
+    # Her eşik için geçişleri JSON'daki gerçek türlerle (hedef / square / hex) eşleştir
+    sonuclar = []
+    for e in esikler:
+        sayilan_kareler = durumlar[e]["gecis_kareleri"]
+        sayac = {"hedef": 0, "square": 0, "hex": 0, "diger_fp": 0}
+        kullanilan_gt = set()
+
+        for k in sayilan_kareler:
+            en_yakin_idx = None
+            en_kucuk_fark = 8  # ±8 kare tolerans
+            for idx, g in enumerate(gecisler_gt):
+                if idx in kullanilan_gt:
+                    continue
+                fark = abs(k - g["kare"])
+                if fark <= en_kucuk_fark:
+                    en_kucuk_fark = fark
+                    en_yakin_idx = idx
+            if en_yakin_idx is not None:
+                kullanilan_gt.add(en_yakin_idx)
+                sayac[gecisler_gt[en_yakin_idx]["tur"]] += 1
+            else:
+                sayac["diger_fp"] += 1
+
+        sonuclar.append({
+            "esik": e,
+            "toplam": len(sayilan_kareler),
+            "hedef": sayac["hedef"],
+            "kacan_hedef": gt["cizgiyi_gecen_hedef_parca"] - sayac["hedef"],
+            "square": sayac["square"],
+            "hex": sayac["hex"],
+            "diger_fp": sayac["diger_fp"]
+        })
+
+    return sonuclar, maks_skor_genel
+
+# --- 1. BÖLÜM: konveyor_zor.mp4 için 0.50 - 0.90 Eşik Tablosu ---
+esikler = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90]
+tablo, maks_konv = zor_video_esik_analizi("/content/sablon_konveyor.png", esikler)
+
+print(f"=== 1. ZOR VİDEO EŞİK ANALİZİ (Gerçek Hedef: {gt['cizgiyi_gecen_hedef_parca']}, "
+      f"Kare Pul: 4, Somun: 3) ===")
+print(f"{'Eşik':<6} | {'Toplam':<6} | {'Hedef (14)':<10} | {'Kaçan':<5} | {'Kare Pul':<8} | {'Somun':<5} | {'Diğer FP'}")
+print("-" * 68)
+for r in tablo:
+    print(f"{r['esik']:<6.2f} | {r['toplam']:<6d} | {r['hedef']:<10d} | {r['kacan_hedef']:<5d} | "
+          f"{r['square']:<8d} | {r['hex']:<5d} | {r['diger_fp']}")
+
+# --- 2. BÖLÜM: Fikstür Şablonunu (sablon_parca.png) Zor Videoda Dene ---
+fikstur_sonuc, maks_fikstur = zor_video_esik_analizi("/content/sablon_parca.png", [0.50, 0.60, 0.75])
+print(f"\n=== 2. FİKSTÜR ŞABLONU (sablon_parca.png) İLE ZOR VİDEO DENEMESİ ===")
+print(f"Video boyunca ulaşılan en yüksek korelasyon skoru: {maks_fikstur:.4f}")
+for r in fikstur_sonuc:
+    print(f"  Eşik {r['esik']:.2f} -> Toplam Sayılan: {r['toplam']} (Hedef: {r['hedef']})")
