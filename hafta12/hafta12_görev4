@@ -1,0 +1,145 @@
+import json
+import cv2
+import numpy as np
+
+templ = cv2.imread("/content/sablon_konveyor.png", cv2.IMREAD_GRAYSCALE)
+th, tw = templ.shape
+
+def video_parca_say(video_path, json_path, out_path, esik=0.75, nms_esik=0.3, cizgi_x=480):
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    w   = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    h   = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    out = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
+
+    # Basit merkez takibi (bant hızı ~6 px/kare, soldan sağa)
+    aktif_takip = {}   # id -> {"x": cx, "y": cy, "sayildi": bool, "kayip": int}
+    sonraki_id = 0
+    sayac = 0
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        result = cv2.matchTemplate(gray, templ, cv2.TM_CCOEFF_NORMED)
+
+        # Eşiği geçen adaylar + NMS
+        ys, xs = np.where(result >= esik)
+        boxes  = [[int(x), int(y), int(tw), int(th)] for x, y in zip(xs, ys)]
+        scores = [float(result[y, x]) for x, y in zip(xs, ys)]
+
+        tespitler = []
+        if boxes:
+            indices = cv2.dnn.NMSBoxes(boxes, scores, score_threshold=esik, nms_threshold=nms_esik)
+            if len(indices) > 0:
+                for i in np.array(indices).flatten():
+                    bx, by, bw, bh = boxes[i]
+                    tespitler.append((bx, by, bw, bh, bx + bw / 2.0, by + bh / 2.0, scores[i]))
+
+        # Mevcut izleri yeni tespitlerle eşleştir
+        eslesen_idler = set()
+        for bx, by, bw, bh, cx, cy, skor in tespitler:
+            en_iyi_id = None
+            en_kisa_mesafe = 35.0  # 6 px/kare hız için güvenli arama yarıçapı
+
+            for tid, bilgi in aktif_takip.items():
+                if tid in eslesen_idler:
+                    continue
+                dx = cx - bilgi["x"]
+                dy = abs(cy - bilgi["y"])
+                # Parçalar soldan sağa hareket ediyor
+                if -5 <= dx <= 30 and dy <= 25:
+                    dist = np.hypot(dx, dy)
+                    if dist < en_kisa_mesafe:
+                        en_kisa_mesafe = dist
+                        en_iyi_id = tid
+
+            if en_iyi_id is not None:
+                onceki_x = aktif_takip[en_iyi_id]["x"]
+                aktif_takip[en_iyi_id]["x"] = cx
+                aktif_takip[en_iyi_id]["y"] = cy
+                aktif_takip[en_iyi_id]["kayip"] = 0
+                eslesen_idler.add(en_iyi_id)
+
+                # x = 480 çizgisini soldan sağa geçiş kontrolü
+                if onceki_x < cizgi_x <= cx and not aktif_takip[en_iyi_id]["sayildi"]:
+                    sayac += 1
+                    aktif_takip[en_iyi_id]["sayildi"] = True
+
+                tid_ciz = en_iyi_id
+            else:
+                aktif_takip[sonraki_id] = {"x": cx, "y": cy, "sayildi": (cx >= cizgi_x), "kayip": 0}
+                eslesen_idler.add(sonraki_id)
+                tid_ciz = sonraki_id
+                sonraki_id += 1
+
+            # Kutu ve skor çizimi (sayıldıysa yeşil, geçmediyse sarı)
+            renk = (0, 255, 0) if aktif_takip[tid_ciz]["sayildi"] else (0, 255, 255)
+            cv2.rectangle(frame, (bx, by), (bx + bw, by + bh), renk, 2)
+            cv2.putText(frame, f"ID:{tid_ciz} ({skor:.2f})", (bx, max(15, by - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, renk, 1, cv2.LINE_AA)
+
+        # Görünmeyen izleri temizle
+        silinecekler = []
+        for tid in aktif_takip:
+            if tid not in eslesen_idler:
+                aktif_takip[tid]["kayip"] += 1
+                if aktif_takip[tid]["kayip"] > 10:
+                    silinecekler.append(tid)
+        for tid in silinecekler:
+            del aktif_takip[tid]
+
+        # Sayım çizgisi ve sayaç metni
+        cv2.line(frame, (cizgi_x, 0), (cizgi_x, h), (0, 0, 255), 2)
+        cv2.putText(frame, f"Sayac: {sayac}", (20, 45),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 3, cv2.LINE_AA)
+
+        out.write(frame)
+
+    cap.release()
+    out.release()
+
+    # Doğru cevap JSON ile karşılaştır
+    with open(json_path, "r", encoding="utf-8") as f:
+        gt = json.load(f)
+
+    gercek_hedef = gt["cizgiyi_gecen_hedef_parca"]
+    gercek_diger = gt["cizgiyi_gecen_diger_parca"]
+    fark = sayac - gercek_hedef
+
+    print(f"=== {gt['video']} (Eşik: {esik}) ===")
+    print(f"Bulunan Sayı : {sayac}")
+    print(f"Gerçek Hedef : {gercek_hedef} (Diğer parçalar: {gercek_diger})")
+    print(f"Fark         : {fark:+d}")
+    print(f"Çıktı Video  : {out_path}\n")
+    return sayac
+
+# Her iki videoyu çalıştır
+video_parca_say("/content/konveyor_kolay.mp4",
+                "/content/konveyor_kolay_dogru_cevap.json",
+                "/content/cikti_konveyor_kolay.mp4", esik=0.75)
+
+video_parca_say("/content/konveyor_zor.mp4",
+                "/content/konveyor_zor_dogru_cevap.json",
+                "/content/cikti_konveyor_zor.mp4", esik=0.75)
+
+
+
+
+  === konveyor_kolay.mp4 (Eşik: 0.75) ===
+Bulunan Sayı : 19
+Gerçek Hedef : 19 (Diğer parçalar: 0)
+Fark         : +0
+Çıktı Video  : /content/cikti_konveyor_kolay.mp4
+
+=== konveyor_zor.mp4 (Eşik: 0.75) ===
+Bulunan Sayı : 14
+Gerçek Hedef : 14 (Diğer parçalar: 7)
+Fark         : +0
+Çıktı Video  : /content/cikti_konveyor_zor.mp4
+
+14
