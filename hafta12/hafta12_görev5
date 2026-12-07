@@ -140,3 +140,28 @@ print(f"\n=== 2. FİKSTÜR ŞABLONU (sablon_parca.png) İLE ZOR VİDEO DENEMESİ
 print(f"Video boyunca ulaşılan en yüksek korelasyon skoru: {maks_fikstur:.4f}")
 for r in fikstur_sonuc:
     print(f"  Eşik {r['esik']:.2f} -> Toplam Sayılan: {r['toplam']} (Hedef: {r['hedef']})")
+
+
+
+
+
+
+
+=== 1. ZOR VİDEO EŞİK ANALİZİ (Gerçek Hedef: 14, Kare Pul: 4, Somun: 3) ===
+Eşik   | Toplam | Hedef (14) | Kaçan | Kare Pul | Somun | Diğer FP
+--------------------------------------------------------------------
+0.50   | 21     | 14         | 0     | 4        | 3     | 0
+0.55   | 21     | 14         | 0     | 4        | 3     | 0
+0.60   | 18     | 14         | 0     | 4        | 0     | 0
+0.65   | 18     | 14         | 0     | 4        | 0     | 0
+0.70   | 18     | 14         | 0     | 4        | 0     | 0
+0.75   | 14     | 14         | 0     | 0        | 0     | 0
+0.80   | 14     | 14         | 0     | 0        | 0     | 0
+0.85   | 14     | 14         | 0     | 0        | 0     | 0
+0.90   | 10     | 10         | 4     | 0        | 0     | 0
+
+=== 2. FİKSTÜR ŞABLONU (sablon_parca.png) İLE ZOR VİDEO DENEMESİ ===
+Video boyunca ulaşılan en yüksek korelasyon skoru: 0.7448
+  Eşik 0.50 -> Toplam Sayılan: 14 (Hedef: 14)
+  Eşik 0.60 -> Toplam Sayılan: 14 (Hedef: 14)
+  Eşik 0.75 -> Toplam Sayılan: 0 (Hedef: 0)
