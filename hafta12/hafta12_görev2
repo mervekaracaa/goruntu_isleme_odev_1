@@ -1,0 +1,215 @@
+import json
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+
+templ = cv2.imread("/content/sablon_parca.png", cv2.IMREAD_GRAYSCALE)
+th, tw = templ.shape
+
+def fikstur_kontrol(img_path, json_path, esik, nms_esik=0.3):
+    img_color = cv2.imread(img_path)
+    img_gray  = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
+
+    with open(json_path, "r", encoding="utf-8") as f:
+        gt = json.load(f)
+
+    # 1. Template Matching (TM_CCOEFF_NORMED)
+    result = cv2.matchTemplate(img_gray, templ, cv2.TM_CCOEFF_NORMED)
+
+    # 2. Eşiği geçen aday kutuları topla
+    ys, xs = np.where(result >= esik)
+    boxes  = [[int(x), int(y), int(tw), int(th)] for x, y in zip(xs, ys)]
+    scores = [float(result[y, x]) for x, y in zip(xs, ys)]
+
+    # 3. NMSBoxes ile çakışan kutuları temizle
+    indices = cv2.dnn.NMSBoxes(boxes, scores, score_threshold=esik, nms_threshold=nms_esik)
+    tespitler = []
+    if len(indices) > 0:
+        for i in np.array(indices).flatten():
+            x, y, w, h = boxes[i]
+            tespitler.append({
+                "kutu": (x, y, w, h),
+                "merkez": (x + w / 2, y + h / 2),
+                "skor": scores[i]
+            })
+
+    # 4. 24 cebi tek tek kontrol et ve gerçek cevapla karşılaştır
+    isaretli = img_color.copy()
+    dogru_eslesme = 0
+    print(f"\n================ {gt['goruntu']} (Eşik: {esik}) ================")
+    print(f"NMS Tespit Sayısı: {len(tespitler)} | Gerçek Doğru Yönlü: {gt['dolu_dogru_yonlu']}")
+    print(f"{'Cep (S,St)':<11} {'Lokal Skor':<11} {'Tahmin':<16} {'Gerçek (JSON)':<18} {'Eşleşti?'}")
+    print("-" * 70)
+
+    for cep in gt["cepler"]:
+        cx, cy = cep["merkez_xy"]
+        satir, sutun = cep["satir"], cep["sutun"]
+
+        # Gerçek etiketi okunabilir hale getir
+        if cep["durum"] == "bos":
+            gercek = "boş"
+        elif cep["durum"] == "kusurlu":
+            gercek = "kusurlu"
+        elif "aci_derece" in cep:
+            gercek = f"ters/eğik ({cep['aci_derece']}°)"
+        else:
+            gercek = "doğru"
+
+        # Bu cebe düşen bir NMS tespiti var mı? (merkez mesafesi < 45 px)
+        eslesen = None
+        for t in tespitler:
+            dist = np.hypot(t["merkez"][0] - cx, t["merkez"][1] - cy)
+            if dist < 45:
+                eslesen = t
+                break
+
+        # Cebin civarındaki en yüksek korelasyon skorunu da ölç (yorumlamak için)
+        rx1 = max(0, int(cx - tw // 2 - 15))
+        ry1 = max(0, int(cy - th // 2 - 15))
+        rx2 = min(result.shape[1], int(cx - tw // 2 + 15))
+        ry2 = min(result.shape[0], int(cy - th // 2 + 15))
+        lokal_skor = float(result[ry1:ry2, rx1:rx2].max()) if (rx2 > rx1 and ry2 > ry1) else 0.0
+
+        # Basit karar kuralı: NMS yakaladıysa "doğru", yakalamadıysa skora göre sınıfla
+        if eslesen is not None:
+            tahmin = "doğru"
+            renk = (0, 220, 0)      # Yeşil
+            x, y, w, h = eslesen["kutu"]
+            cv2.rectangle(isaretli, (x, y), (x + w, y + h), renk, 2)
+        elif lokal_skor >= 0.40:
+            tahmin = "ters/eğik/kusur"
+            renk = (0, 165, 255)    # Turuncu
+            cv2.circle(isaretli, (cx, cy), 22, renk, 2)
+        else:
+            tahmin = "boş"
+            renk = (0, 0, 255)      # Kırmızı
+            cv2.circle(isaretli, (cx, cy), 22, renk, 2)
+
+        cv2.putText(isaretli, f"{lokal_skor:.2f}", (cx - 18, cy - 28),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, renk, 1, cv2.LINE_AA)
+
+        # Doğru yönlü tespiti açısından kontrol (dolu mu değil mi)
+        beklenen_dogru = (gercek == "doğru")
+        tahmin_dogru   = (tahmin == "doğru")
+        ok = "EVET" if (beklenen_dogru == tahmin_dogru) else "HAYIR"
+        if beklenen_dogru == tahmin_dogru:
+            dogru_eslesme += 1
+
+        print(f"({satir},{sutun})       {lokal_skor:<11.3f} {tahmin:<16} {gercek:<18} {ok}")
+
+    print(f"-> Doğru Yönlü Parça Ayrım Başarısı: {dogru_eslesme}/24")
+    return isaretli
+
+# Çalıştır: fikstur_A (0.8), fikstur_B (0.6) ve fikstur_B (0.8)
+res_A_08 = fikstur_kontrol("/content/fikstur_A.png", "/content/fikstur_A_dogru_cevap.json", esik=0.8)
+res_B_06 = fikstur_kontrol("/content/fikstur_B.png", "/content/fikstur_B_dogru_cevap.json", esik=0.6)
+res_B_08 = fikstur_kontrol("/content/fikstur_B.png", "/content/fikstur_B_dogru_cevap.json", esik=0.8)
+
+# Yan yana görselleştir
+fig, axes = plt.subplots(1, 3, figsize=(21, 6))
+for ax, (baslik, img) in zip(axes, [
+    ("fikstur_A (Eşik 0.8)", res_A_08),
+    ("fikstur_B (Eşik 0.6)", res_B_06),
+    ("fikstur_B (Eşik 0.8)", res_B_08),
+]):
+    ax.imshow(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    ax.set_title(baslik, fontsize=12)
+    ax.axis("off")
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+
+  
+================ fikstur_A.png (Eşik: 0.8) ================
+NMS Tespit Sayısı: 20 | Gerçek Doğru Yönlü: 20
+Cep (S,St)  Lokal Skor  Tahmin           Gerçek (JSON)      Eşleşti?
+----------------------------------------------------------------------
+(0,0)       0.999       doğru            doğru              EVET
+(0,1)       0.999       doğru            doğru              EVET
+(0,2)       0.999       doğru            doğru              EVET
+(0,3)       0.999       doğru            doğru              EVET
+(0,4)       0.074       boş              boş                EVET
+(0,5)       0.999       doğru            doğru              EVET
+(1,0)       0.999       doğru            doğru              EVET
+(1,1)       0.999       doğru            doğru              EVET
+(1,2)       0.496       ters/eğik/kusur  ters/eğik (90°)    EVET
+(1,3)       0.999       doğru            doğru              EVET
+(1,4)       0.999       doğru            doğru              EVET
+(1,5)       0.999       doğru            doğru              EVET
+(2,0)       0.999       doğru            doğru              EVET
+(2,1)       0.074       boş              boş                EVET
+(2,2)       0.999       doğru            doğru              EVET
+(2,3)       0.999       doğru            doğru              EVET
+(2,4)       0.999       doğru            doğru              EVET
+(2,5)       0.999       doğru            doğru              EVET
+(3,0)       0.999       doğru            doğru              EVET
+(3,1)       0.999       doğru            doğru              EVET
+(3,2)       0.999       doğru            doğru              EVET
+(3,3)       0.999       doğru            doğru              EVET
+(3,4)       0.999       doğru            doğru              EVET
+(3,5)       0.074       boş              boş                EVET
+-> Doğru Yönlü Parça Ayrım Başarısı: 24/24
+
+================ fikstur_B.png (Eşik: 0.6) ================
+NMS Tespit Sayısı: 19 | Gerçek Doğru Yönlü: 17
+Cep (S,St)  Lokal Skor  Tahmin           Gerçek (JSON)      Eşleşti?
+----------------------------------------------------------------------
+(0,0)       0.050       boş              boş                EVET
+(0,1)       0.943       doğru            doğru              EVET
+(0,2)       0.949       doğru            doğru              EVET
+(0,3)       0.879       doğru            ters/eğik (6°)     HAYIR
+(0,4)       0.952       doğru            doğru              EVET
+(0,5)       0.952       doğru            doğru              EVET
+(1,0)       0.938       doğru            doğru              EVET
+(1,1)       0.949       doğru            doğru              EVET
+(1,2)       0.955       doğru            doğru              EVET
+(1,3)       0.046       boş              boş                EVET
+(1,4)       0.959       doğru            doğru              EVET
+(1,5)       0.959       doğru            doğru              EVET
+(2,0)       0.937       doğru            doğru              EVET
+(2,1)       0.949       doğru            doğru              EVET
+(2,2)       0.492       ters/eğik/kusur  ters/eğik (35°)    EVET
+(2,3)       0.959       doğru            doğru              EVET
+(2,4)       0.960       doğru            doğru              EVET
+(2,5)       0.051       boş              boş                EVET
+(3,0)       0.931       doğru            doğru              EVET
+(3,1)       0.945       doğru            doğru              EVET
+(3,2)       0.042       boş              boş                EVET
+(3,3)       0.955       doğru            doğru              EVET
+(3,4)       0.683       doğru            kusurlu            HAYIR
+(3,5)       0.954       doğru            doğru              EVET
+-> Doğru Yönlü Parça Ayrım Başarısı: 22/24
+
+================ fikstur_B.png (Eşik: 0.8) ================
+NMS Tespit Sayısı: 18 | Gerçek Doğru Yönlü: 17
+Cep (S,St)  Lokal Skor  Tahmin           Gerçek (JSON)      Eşleşti?
+----------------------------------------------------------------------
+(0,0)       0.050       boş              boş                EVET
+(0,1)       0.943       doğru            doğru              EVET
+(0,2)       0.949       doğru            doğru              EVET
+(0,3)       0.879       doğru            ters/eğik (6°)     HAYIR
+(0,4)       0.952       doğru            doğru              EVET
+(0,5)       0.952       doğru            doğru              EVET
+(1,0)       0.938       doğru            doğru              EVET
+(1,1)       0.949       doğru            doğru              EVET
+(1,2)       0.955       doğru            doğru              EVET
+(1,3)       0.046       boş              boş                EVET
+(1,4)       0.959       doğru            doğru              EVET
+(1,5)       0.959       doğru            doğru              EVET
+(2,0)       0.937       doğru            doğru              EVET
+(2,1)       0.949       doğru            doğru              EVET
+(2,2)       0.492       ters/eğik/kusur  ters/eğik (35°)    EVET
+(2,3)       0.959       doğru            doğru              EVET
+(2,4)       0.960       doğru            doğru              EVET
+(2,5)       0.051       boş              boş                EVET
+(3,0)       0.931       doğru            doğru              EVET
+(3,1)       0.945       doğru            doğru              EVET
+(3,2)       0.042       boş              boş                EVET
+(3,3)       0.955       doğru            doğru              EVET
+(3,4)       0.683       ters/eğik/kusur  kusurlu            EVET
+(3,5)       0.954       doğru            doğru              EVET
+-> Doğru Yönlü Parça Ayrım Başarısı: 23/24
