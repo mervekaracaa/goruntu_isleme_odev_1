@@ -1,0 +1,153 @@
+%%writefile /content/gorev1.cpp
+
+#include <opencv2/opencv.hpp>
+#include <opencv2/cudaimgproc.hpp>
+#include <opencv2/cudaarithm.hpp>
+#include <iostream>
+#include <vector>
+#include <fstream>
+
+using namespace cv;
+using namespace std;
+
+int main() {
+
+    // Görüntüyü oku
+    Mat img = imread("/content/resim.jpg");
+
+    if (img.empty()) {
+        cout << "Resim okunamadi!" << endl;
+        return 1;
+    }
+
+    // ROI bölgesini belirle
+    Rect roi(img.cols / 4, img.rows / 4,
+             img.cols / 2, img.rows / 2);
+
+    Mat bolge = img(roi);
+
+    // GPU belleğine aktar
+    cuda::GpuMat d_roi;
+    d_roi.upload(bolge);
+
+    // BGR renk kanallarını ayır
+    vector<cuda::GpuMat> channels;
+
+    cuda::split(d_roi, channels);
+
+    // Histogram hesaplama
+    vector<Mat> hist(3);
+
+    for (int i = 0; i < 3; i++) {
+
+        cuda::GpuMat d_hist;
+
+        cuda::calcHist(channels[i], d_hist);
+
+        d_hist.download(hist[i]);
+
+        hist[i].convertTo(hist[i], CV_32F);
+
+        // Normalizasyon
+        normalize(hist[i], hist[i], 1, 0, NORM_L1);
+
+        hist[i] = hist[i].reshape(1, 1);
+    }
+
+    // Öznitelik vektörü oluştur
+    Mat featureVector;
+
+    hconcat(hist, featureVector);
+
+    cout << "Oznitelik vektoru boyutu: "
+         << featureVector.rows << " x "
+         << featureVector.cols << endl;
+
+    cout << "Oznitelik vektoru:" << endl;
+    cout << featureVector << endl;
+
+    // Öznitelik vektörünü kaydet
+    ofstream dosya("/content/oznitelik.csv");
+
+    for (int i = 0; i < featureVector.cols; i++) {
+
+        if (i > 0) dosya << ",";
+
+        dosya << featureVector.at<float>(0, i);
+    }
+
+    dosya.close();
+
+    // ROI bölgesini göster
+    Mat sonuc = img.clone();
+
+    rectangle(sonuc, roi, Scalar(0,255,0), 4);
+
+    imwrite("/content/roi_secimi.png", sonuc);
+    imwrite("/content/roi.png", bolge);
+
+    // Histogram grafiği
+    Mat grafik(500, 1024, CV_8UC3,
+               Scalar(255,255,255));
+
+    Scalar renkler[] = {
+        Scalar(255,0,0),
+        Scalar(0,180,0),
+        Scalar(0,0,255)
+    };
+
+    double maxVal;
+
+    minMaxLoc(featureVector, nullptr, &maxVal);
+
+    for (int c = 0; c < 3; c++) {
+
+        for (int i = 1; i < 256; i++) {
+
+            int y1 = 480 - cvRound(
+                hist[c].at<float>(0,i-1) * 420 / maxVal
+            );
+
+            int y2 = 480 - cvRound(
+                hist[c].at<float>(0,i) * 420 / maxVal
+            );
+
+            line(grafik,
+                 Point((i-1)*4, y1),
+                 Point(i*4, y2),
+                 renkler[c], 2);
+        }
+    }
+
+    putText(grafik, "ROI Renk Histogrami",
+            Point(300,35),
+            FONT_HERSHEY_SIMPLEX,
+            1, Scalar(0,0,0), 2);
+
+    imwrite("/content/histogram.png", grafik);
+
+    return 0;
+}
+
+
+
+
+
+
+%%bash
+set -e
+
+cd /content
+
+g++ -O3 -std=c++17 gorev1.cpp -o gorev1 \
+    -I/content/opencv_install/include/opencv4 \
+    -L/content/opencv_install/lib \
+    -lopencv_cudaimgproc \
+    -lopencv_cudaarithm \
+    -lopencv_imgcodecs \
+    -lopencv_imgproc \
+    -lopencv_core \
+    -Wl,-rpath-link,"$LD_LIBRARY_PATH" \
+    -Wl,-rpath,/content/opencv_install/lib
+
+./gorev1
