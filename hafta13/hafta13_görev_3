@@ -1,0 +1,257 @@
+%%writefile /content/gorev3.cpp
+
+#include <opencv2/opencv.hpp>
+#include <opencv2/cudaimgproc.hpp>
+#include <opencv2/cudaarithm.hpp>
+#include <iostream>
+#include <vector>
+#include <cmath>
+#include <fstream>
+
+using namespace cv;
+using namespace std;
+
+// Renk histogramından öznitelik vektörü oluşturma
+Mat ozNitelik(const Mat& img) {
+
+    cuda::GpuMat d_img;
+    d_img.upload(img);
+
+    vector<cuda::GpuMat> channels;
+
+    cuda::split(d_img, channels);
+
+    vector<Mat> hist(3);
+
+    for (int i = 0; i < 3; i++) {
+
+        cuda::GpuMat d_hist;
+
+        cuda::calcHist(channels[i], d_hist);
+
+        d_hist.download(hist[i]);
+
+        hist[i].convertTo(hist[i], CV_32F);
+
+        normalize(hist[i], hist[i], 1, 0, NORM_L1);
+
+        hist[i] = hist[i].reshape(1,1);
+    }
+
+    Mat featureVector;
+
+    hconcat(hist, featureVector);
+
+    return featureVector;
+}
+
+// Öklid uzaklığı
+double oklidUzakligi(const Mat& a, const Mat& b) {
+
+    double toplam = 0;
+
+    for (int i = 0; i < a.cols; i++) {
+
+        double fark = a.at<float>(0,i)
+                    - b.at<float>(0,i);
+
+        toplam += fark * fark;
+    }
+
+    return sqrt(toplam);
+}
+
+// Kosinüs benzerliği
+double kosinusBenzerligi(const Mat& a, const Mat& b) {
+
+    double carpim = 0;
+    double normA = 0;
+    double normB = 0;
+
+    for (int i = 0; i < a.cols; i++) {
+
+        double x = a.at<float>(0,i);
+        double y = b.at<float>(0,i);
+
+        carpim += x * y;
+
+        normA += x * x;
+        normB += y * y;
+    }
+
+    if (normA == 0 || normB == 0)
+        return 0;
+
+    return carpim / (sqrt(normA) * sqrt(normB));
+}
+
+int main() {
+
+    Mat img = imread("/content/resim.jpg");
+
+    if (img.empty()) {
+        cout << "Resim okunamadi!" << endl;
+        return 1;
+    }
+
+    // İki farklı ROI seçimi
+    int w = img.cols / 3;
+    int h = img.rows / 3;
+
+    Rect roi1(0, 0, w, h);
+
+    Rect roi2(img.cols - w,
+              img.rows - h, w, h);
+
+    Mat bolge1 = img(roi1);
+    Mat bolge2 = img(roi2);
+
+    // Öznitelik vektörlerini çıkar
+    Mat vektor1 = ozNitelik(bolge1);
+    Mat vektor2 = ozNitelik(bolge2);
+
+    // Yakınlık ölçütlerini hesapla
+    double uzaklik = oklidUzakligi(vektor1, vektor2);
+
+    double benzerlik = kosinusBenzerligi(
+        vektor1, vektor2
+    );
+
+    cout << "Vektor 1 boyutu: "
+         << vektor1.cols << endl;
+
+    cout << "Vektor 2 boyutu: "
+         << vektor2.cols << endl;
+
+    cout << "Oklid uzakligi: "
+         << uzaklik << endl;
+
+    cout << "Kosinus benzerligi: "
+         << benzerlik << endl;
+
+    cout << "Kosinus benzerlik yuzdesi: %"
+         << benzerlik * 100 << endl;
+
+    // Aynı vektörle doğrulama
+    cout << "Kontrol - Oklid: "
+         << oklidUzakligi(vektor1, vektor1)
+         << endl;
+
+    cout << "Kontrol - Kosinus: "
+         << kosinusBenzerligi(vektor1, vektor1)
+         << endl;
+
+    // ROI bölgelerini işaretle
+    Mat sonuc = img.clone();
+
+    rectangle(sonuc, roi1, Scalar(0,255,0), 4);
+    rectangle(sonuc, roi2, Scalar(0,0,255), 4);
+
+    putText(sonuc, "ROI 1",
+            Point(10,35),
+            FONT_HERSHEY_SIMPLEX,
+            1, Scalar(0,255,0), 2);
+
+    putText(sonuc, "ROI 2",
+            Point(roi2.x+10, roi2.y+35),
+            FONT_HERSHEY_SIMPLEX,
+            1, Scalar(0,0,255), 2);
+
+    imwrite("/content/g3_sonuc.png", sonuc);
+    imwrite("/content/g3_roi1.png", bolge1);
+    imwrite("/content/g3_roi2.png", bolge2);
+
+    // Vektörleri kaydet
+    ofstream file("/content/vektorler.csv");
+
+    for (int i = 0; i < vektor1.cols; i++) {
+
+        file << vektor1.at<float>(0,i) << ","
+             << vektor2.at<float>(0,i) << endl;
+    }
+
+    ofstream sonucFile("/content/olcutler.csv");
+
+    sonucFile << uzaklik << "," << benzerlik;
+
+    return 0;
+}
+
+
+
+
+%%bash
+set -e
+
+cd /content
+
+g++ -O3 -std=c++17 gorev3.cpp -o gorev3 \
+    -I/content/opencv_install/include/opencv4 \
+    -L/content/opencv_install/lib \
+    -lopencv_cudaimgproc \
+    -lopencv_cudaarithm \
+    -lopencv_imgcodecs \
+    -lopencv_imgproc \
+    -lopencv_core \
+    -Wl,-rpath-link,"$LD_LIBRARY_PATH" \
+    -Wl,-rpath,/content/opencv_install/lib
+
+./gorev3
+
+
+
+
+
+
+  import matplotlib.pyplot as plt
+import numpy as np
+from PIL import Image
+
+vektorler = np.loadtxt(
+    "/content/vektorler.csv",
+    delimiter=","
+)
+
+uzaklik, benzerlik = np.loadtxt(
+    "/content/olcutler.csv",
+    delimiter=","
+)
+
+fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+
+gorseller = [
+    ("ROI Seçimleri", "g3_sonuc.png"),
+    ("ROI 1", "g3_roi1.png"),
+    ("ROI 2", "g3_roi2.png")
+]
+
+for ax, (baslik, dosya) in zip(axes, gorseller):
+    ax.imshow(Image.open("/content/" + dosya))
+    ax.set_title(baslik)
+    ax.axis("off")
+
+plt.tight_layout()
+plt.savefig("/content/gorev3_sonuc.png", dpi=200)
+plt.show()
+
+plt.figure(figsize=(15, 5))
+
+plt.plot(vektorler[:, 0],
+         color="green", label="ROI 1")
+
+plt.plot(vektorler[:, 1],
+         color="red", label="ROI 2", alpha=0.7)
+
+plt.title(
+    f"Öklid Uzaklığı: {uzaklik:.4f}   |   "
+    f"Kosinüs Benzerliği: %{benzerlik*100:.2f}"
+)
+
+plt.xlabel("Öznitelik İndeksi")
+plt.ylabel("Normalize Histogram Değeri")
+plt.legend()
+plt.grid(alpha=0.25)
+
+plt.tight_layout()
+plt.savefig("/content/gorev3_karsilastirma.png", dpi=200)
+plt.show()
