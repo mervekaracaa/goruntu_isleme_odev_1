@@ -1,0 +1,262 @@
+%%writefile /content/gorev2.cpp
+
+#include <opencv2/opencv.hpp>
+#include <opencv2/cudaimgproc.hpp>
+#include <opencv2/cudaarithm.hpp>
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <cmath>
+
+using namespace cv;
+using namespace std;
+
+// LBP hesaplama
+Mat LBP(const Mat& src) {
+
+    Mat lbp = Mat::zeros(src.rows-2, src.cols-2, CV_8UC1);
+
+    for (int i = 1; i < src.rows-1; i++) {
+        for (int j = 1; j < src.cols-1; j++) {
+
+            uchar center = src.at<uchar>(i,j);
+            uchar code = 0;
+
+            code |= (src.at<uchar>(i-1,j-1) >= center) << 7;
+            code |= (src.at<uchar>(i-1,j)   >= center) << 6;
+            code |= (src.at<uchar>(i-1,j+1) >= center) << 5;
+            code |= (src.at<uchar>(i,j+1)   >= center) << 4;
+            code |= (src.at<uchar>(i+1,j+1) >= center) << 3;
+            code |= (src.at<uchar>(i+1,j)   >= center) << 2;
+            code |= (src.at<uchar>(i+1,j-1) >= center) << 1;
+            code |= (src.at<uchar>(i,j-1)   >= center);
+
+            lbp.at<uchar>(i-1,j-1) = code;
+        }
+    }
+
+    return lbp;
+}
+
+// Öznitelik vektörünü kaydet
+void kaydet(string isim, Mat vektor) {
+
+    ofstream file(isim);
+
+    for (int i = 0; i < vektor.cols; i++) {
+        if (i > 0) file << ",";
+        file << vektor.at<float>(0,i);
+    }
+}
+
+// GPU üzerinde histogram hesaplama
+Mat histogram(const Mat& img) {
+
+    cuda::GpuMat d_img, d_hist;
+
+    d_img.upload(img);
+    cuda::calcHist(d_img, d_hist);
+
+    Mat hist;
+    d_hist.download(hist);
+
+    hist.convertTo(hist, CV_32F);
+    normalize(hist, hist, 1, 0, NORM_L1);
+
+    return hist.reshape(1,1);
+}
+
+int main() {
+
+    Mat img = imread("/content/resim.jpg");
+
+    if (img.empty()) {
+        cout << "Resim okunamadi!" << endl;
+        return 1;
+    }
+
+    // ROI seçimi
+    Rect roi(img.cols/4, img.rows/4,
+             img.cols/2, img.rows/2);
+
+    Mat bolge = img(roi);
+
+    // GPU üzerinde gri tonlama
+    cuda::GpuMat d_roi, d_gray;
+
+    d_roi.upload(bolge);
+
+    cuda::cvtColor(d_roi, d_gray, COLOR_BGR2GRAY);
+
+    Mat gray;
+    d_gray.download(gray);
+
+    resize(gray, gray, Size(128,128));
+
+    // 1. LBP öznitelik vektörü
+    Mat lbp = LBP(gray);
+    Mat lbpVector = histogram(lbp);
+
+    // 2. HOG öznitelik vektörü
+    HOGDescriptor hog(
+        Size(128,128),
+        Size(16,16),
+        Size(8,8),
+        Size(8,8),
+        9
+    );
+
+    vector<float> descriptors;
+
+    hog.compute(gray, descriptors);
+
+    Mat hogVector = Mat(descriptors).reshape(1,1).clone();
+
+    // 3. Gri seviye histogramı
+    Mat grayVector = histogram(gray);
+
+    // 4. İstatistiksel öznitelikler
+    Scalar ortalama, sapma;
+
+    meanStdDev(gray, ortalama, sapma);
+
+    Mat statVector = (Mat_<float>(1,2)
+        << ortalama[0], sapma[0]);
+
+    // Boyutları göster
+    cout << "LBP vektoru: 1 x "
+         << lbpVector.cols << endl;
+
+    cout << "HOG vektoru: 1 x "
+         << hogVector.cols << endl;
+
+    cout << "Gri histogram: 1 x "
+         << grayVector.cols << endl;
+
+    cout << "Istatistiksel vektor: "
+         << statVector << endl;
+
+    cout << "LBP ilk 10 deger: "
+         << lbpVector.colRange(0,10) << endl;
+
+    cout << "HOG ilk 10 deger: "
+         << hogVector.colRange(0,10) << endl;
+
+    // Vektörleri kaydet
+    kaydet("/content/lbp.csv", lbpVector);
+    kaydet("/content/hog.csv", hogVector);
+    kaydet("/content/gray.csv", grayVector);
+    kaydet("/content/istatistik.csv", statVector);
+
+    // LBP histogram grafiği
+    Mat grafik(400, 1024, CV_8UC3,
+               Scalar(255,255,255));
+
+    double maxVal;
+
+    minMaxLoc(lbpVector, nullptr, &maxVal);
+
+    for (int i = 0; i < 256; i++) {
+
+        int yukseklik = cvRound(
+            lbpVector.at<float>(0,i) * 340 / maxVal
+        );
+
+        line(grafik,
+             Point(i*4,380),
+             Point(i*4,380-yukseklik),
+             Scalar(200,80,20), 3);
+    }
+
+    putText(grafik, "LBP Histogram",
+            Point(350,30),
+            FONT_HERSHEY_SIMPLEX,
+            1, Scalar(0,0,0), 2);
+
+    // Gradyan şiddeti görselleştirmesi
+    Mat gx, gy, magnitudeImg;
+
+    Sobel(gray, gx, CV_32F, 1, 0);
+    Sobel(gray, gy, CV_32F, 0, 1);
+
+    magnitude(gx, gy, magnitudeImg);
+
+    normalize(magnitudeImg, magnitudeImg,
+              0, 255, NORM_MINMAX, CV_8U);
+
+    // Görselleri kaydet
+    imwrite("/content/g2_roi.png", bolge);
+    imwrite("/content/g2_gray.png", gray);
+    imwrite("/content/g2_lbp.png", lbp);
+    imwrite("/content/g2_histogram.png", grafik);
+    imwrite("/content/g2_gradient.png", magnitudeImg);
+
+    return 0;
+}
+
+
+%%bash
+set -e
+
+cd /content
+
+g++ -O3 -std=c++17 gorev2.cpp -o gorev2 \
+    -I/content/opencv_install/include/opencv4 \
+    -L/content/opencv_install/lib \
+    -lopencv_cudaimgproc \
+    -lopencv_cudaarithm \
+    -lopencv_objdetect \
+    -lopencv_imgcodecs \
+    -lopencv_imgproc \
+    -lopencv_core \
+    -Wl,-rpath-link,"$LD_LIBRARY_PATH" \
+    -Wl,-rpath,/content/opencv_install/lib
+
+./gorev2
+
+
+
+  import matplotlib.pyplot as plt
+import numpy as np
+from PIL import Image
+
+fig, axes = plt.subplots(1, 4, figsize=(18, 5))
+
+gorseller = [
+    ("ROI", "g2_roi.png"),
+    ("Gri Görüntü", "g2_gray.png"),
+    ("LBP Görüntüsü", "g2_lbp.png"),
+    ("Gradyan Şiddeti", "g2_gradient.png")
+]
+
+for ax, (baslik, dosya) in zip(axes, gorseller):
+    ax.imshow(Image.open("/content/" + dosya), cmap="gray")
+    ax.set_title(baslik)
+    ax.axis("off")
+
+plt.tight_layout()
+plt.savefig("/content/gorev2_sonuc.png", dpi=200)
+plt.show()
+
+lbp = np.loadtxt("/content/lbp.csv", delimiter=",")
+hog = np.loadtxt("/content/hog.csv", delimiter=",")
+gray = np.loadtxt("/content/gray.csv", delimiter=",")
+
+fig, axes = plt.subplots(3, 1, figsize=(14, 10))
+
+axes[0].bar(range(len(lbp)), lbp, color="royalblue")
+axes[0].set_title("LBP Histogramı")
+
+axes[1].plot(hog, color="darkorange", linewidth=0.7)
+axes[1].set_title("HOG Öznitelik Vektörü")
+
+axes[2].bar(range(len(gray)), gray, color="seagreen")
+axes[2].set_title("Gri Seviye Histogramı")
+
+plt.tight_layout()
+plt.savefig("/content/gorev2_vektorler.png", dpi=200)
+plt.show()
+
+from IPython.display import display, Image as DisplayImage
+
+display(DisplayImage(filename="/content/g2_histogram.png", width=800))
