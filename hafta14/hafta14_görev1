@@ -1,0 +1,387 @@
+# ============================================================
+# HAFTA 14 - GÖREV 1
+# Veri Kümesinin Hazırlanması ve Eğitim-Test Ayrımı
+# ============================================================
+
+import os
+import subprocess
+import tarfile
+
+# Veri kümesi dosya yolu
+dosya_yolu = "/content/101_ObjectCategories.tar.gz"
+veri_yolu = "/content/101_ObjectCategories"
+
+os.chdir("/content")
+
+# Dosya kontrolü
+if not os.path.isfile(dosya_yolu):
+    raise FileNotFoundError("Veri kümesini Colab'e yükleyiniz!")
+
+print("Veri kümesi bulundu.", flush=True)
+
+# Sadece kullanılacak sınıfları çıkart
+siniflar = [
+    "airplanes",
+    "Motorbikes",
+    "watch",
+    "bonsai",
+    "butterfly"
+]
+
+with tarfile.open(dosya_yolu, "r:gz") as tar:
+
+    for uye in tar:
+        parcalar = uye.name.split("/")
+
+        if (uye.isfile()
+            and len(parcalar) == 3
+            and parcalar[0] == "101_ObjectCategories"
+            and parcalar[1] in siniflar
+            and parcalar[2].lower().endswith(".jpg")):
+
+            tar.extract(uye, "/content", filter="data")
+
+print("Resimler çıkartıldı.\n", flush=True)
+
+# ============================================================
+# C++ KODU
+# ============================================================
+
+cpp_kodu = r'''
+#include <iostream>
+#include <vector>
+#include <string>
+#include <filesystem>
+#include <algorithm>
+#include <random>
+#include <fstream>
+#include <iomanip>
+#include <cmath>
+#include <set>
+
+using namespace std;
+namespace fs = std::filesystem;
+
+int main() {
+
+    // Veri kümesi yolu
+    string veriYolu = "/content/101_ObjectCategories/";
+
+    // Kullanılacak sınıflar
+    vector<string> siniflar = {
+        "airplanes",
+        "Motorbikes",
+        "watch",
+        "bonsai",
+        "butterfly"
+    };
+
+    // Sabit rastgelelik tohumu
+    const int seed = 42;
+    mt19937 rng(seed);
+
+    const int maxResim = 100;
+    const double egitimOrani = 0.70;
+
+    // Eğitim ve test listeleri
+    vector<pair<string, int>> egitim;
+    vector<pair<string, int>> test;
+
+    // Sonuçların ekrana yazdırılması
+    cout << "============================================================\n";
+    cout << "           GOREV 1 - VERI KUMESI HAZIRLAMA\n";
+    cout << "============================================================\n";
+
+    cout << "Seed: " << seed << endl;
+    cout << "Egitim orani: %70" << endl;
+    cout << "Test orani: %30\n\n";
+
+    cout << left
+         << setw(16) << "Sinif"
+         << setw(10) << "Mevcut"
+         << setw(10) << "Secilen"
+         << setw(10) << "Egitim"
+         << setw(10) << "Test"
+         << endl;
+
+    cout << "------------------------------------------------------------\n";
+
+    int toplamMevcut = 0;
+    int toplamSecilen = 0;
+
+    for(int etiket = 0; etiket < siniflar.size(); etiket++) {
+
+        string klasor = veriYolu + siniflar[etiket];
+
+        vector<string> resimler;
+
+        // Klasördeki resimleri oku
+        for(const auto& dosya : fs::directory_iterator(klasor)) {
+
+            if(dosya.is_regular_file() &&
+               dosya.path().extension() == ".jpg") {
+
+                resimler.push_back(dosya.path().string());
+            }
+        }
+
+        if(resimler.empty()) {
+            cerr << "Resim bulunamadi: " << klasor << endl;
+            return 1;
+        }
+
+        int mevcut = resimler.size();
+
+        toplamMevcut += mevcut;
+
+        // Tekrarlanabilir sonuç için önce sırala
+        sort(resimler.begin(), resimler.end());
+
+        // Resimleri rastgele karıştır
+        shuffle(resimler.begin(), resimler.end(), rng);
+
+        // Her sınıftan en fazla 100 resim seç
+        if(resimler.size() > maxResim) {
+            resimler.resize(maxResim);
+        }
+
+        int secilen = resimler.size();
+
+        toplamSecilen += secilen;
+
+        // %70 eğitim, %30 test
+        int egitimSayisi = round(secilen * egitimOrani);
+        int testSayisi = secilen - egitimSayisi;
+
+        // Eğitim ve test kümelerini oluştur
+        for(int i = 0; i < secilen; i++) {
+
+            if(i < egitimSayisi) {
+
+                egitim.push_back({
+                    resimler[i], etiket
+                });
+
+            } else {
+
+                test.push_back({
+                    resimler[i], etiket
+                });
+            }
+        }
+
+        cout << left
+             << setw(16) << siniflar[etiket]
+             << setw(10) << mevcut
+             << setw(10) << secilen
+             << setw(10) << egitimSayisi
+             << setw(10) << testSayisi
+             << endl;
+    }
+
+    cout << "------------------------------------------------------------\n";
+
+    cout << left
+         << setw(16) << "TOPLAM"
+         << setw(10) << toplamMevcut
+         << setw(10) << toplamSecilen
+         << setw(10) << egitim.size()
+         << setw(10) << test.size()
+         << endl;
+
+    // Eğitim ve test listelerini kendi içinde karıştır
+    shuffle(egitim.begin(), egitim.end(), rng);
+    shuffle(test.begin(), test.end(), rng);
+
+    // Veri sızıntısı kontrolü
+    set<string> egitimDosyalari;
+
+    for(const auto& veri : egitim) {
+        egitimDosyalari.insert(veri.first);
+    }
+
+    int ortakResim = 0;
+
+    for(const auto& veri : test) {
+
+        if(egitimDosyalari.count(veri.first)) {
+            ortakResim++;
+        }
+    }
+
+    cout << "\n============================================================\n";
+    cout << "                    KONTROL SONUCLARI\n";
+    cout << "============================================================\n";
+
+    cout << fixed << setprecision(2);
+
+    cout << "Egitim yuzdesi : %"
+         << 100.0 * egitim.size() / toplamSecilen << endl;
+
+    cout << "Test yuzdesi   : %"
+         << 100.0 * test.size() / toplamSecilen << endl;
+
+    cout << "Ortak resim    : " << ortakResim << endl;
+
+    if(ortakResim == 0) {
+
+        cout << "Egitim ve test dosyalari ayridir." << endl;
+
+    } else {
+
+        cout << "HATA: Ortak resim bulundu!" << endl;
+        return 1;
+    }
+
+    // Sonraki görevlerde kullanmak için kaydet
+    ofstream trainFile("/content/train.txt");
+    ofstream testFile("/content/test.txt");
+
+    if(!trainFile || !testFile) {
+        cerr << "Liste dosyalari olusturulamadi!" << endl;
+        return 1;
+    }
+
+    for(const auto& veri : egitim) {
+        trainFile << veri.first << " "
+                  << veri.second << endl;
+    }
+
+    for(const auto& veri : test) {
+        testFile << veri.first << " "
+                 << veri.second << endl;
+    }
+
+    trainFile.close();
+    testFile.close();
+
+    // Sınıf etiketlerini göster
+    cout << "\nSINIF ETIKETLERI\n";
+    cout << "----------------------------\n";
+
+    for(int i = 0; i < siniflar.size(); i++) {
+        cout << i << " -> " << siniflar[i] << endl;
+    }
+
+    // Örnek eğitim verileri
+    cout << "\nILK 5 EGITIM RESMI\n";
+    cout << "----------------------------\n";
+
+    for(int i = 0; i < 5 && i < egitim.size(); i++) {
+
+        cout << fs::path(egitim[i].first).filename().string()
+             << " -> "
+             << siniflar[egitim[i].second]
+             << endl;
+    }
+
+    cout << "\ntrain.txt ve test.txt olusturuldu." << endl;
+
+    cout << "\nGOREV 1 BASARIYLA TAMAMLANDI!" << endl;
+
+    return 0;
+}
+'''
+
+# C++ kodunu kaydet
+with open("/content/gorev1.cpp", "w") as f:
+    f.write(cpp_kodu)
+
+# C++ derleme
+subprocess.run([
+    "g++",
+    "-std=c++17",
+    "-O2",
+    "/content/gorev1.cpp",
+    "-o",
+    "/content/gorev1"
+], check=True)
+
+# C++ çalıştırma ve hücreye çıktı verme
+sonuc = subprocess.run(
+    ["/content/gorev1"],
+    capture_output=True,
+    text=True
+)
+
+print(sonuc.stdout)
+
+if sonuc.returncode != 0:
+    print(sonuc.stderr)
+    sonuc.check_returncode()
+
+
+
+    # ============================================================
+# GÖREV 1 - ÖRNEK RESİMLERİN EKRANDA GÖSTERİLMESİ
+# ============================================================
+
+import cv2
+import matplotlib.pyplot as plt
+import random
+import os
+
+# Veri kümesi yolları
+dosya_yolu = "/content/101_ObjectCategories.tar.gz"
+veri_yolu = "/content/101_ObjectCategories"
+train_yolu = "/content/train.txt"
+
+# Sınıf isimleri
+siniflar = [
+    "airplanes",
+    "Motorbikes",
+    "watch",
+    "bonsai",
+    "butterfly"
+]
+
+# Sabit rastgelelik tohumu
+rng = random.Random(42)
+
+# Her sınıfın eğitim resimlerini sakla
+resimler = {i: [] for i in range(5)}
+
+with open(train_yolu, "r") as dosya:
+
+    for satir in dosya:
+
+        yol, etiket = satir.strip().rsplit(" ", 1)
+
+        resimler[int(etiket)].append(yol)
+
+# 5 satır, 5 sütun
+fig, axes = plt.subplots(5, 5, figsize=(16, 14))
+
+fig.suptitle(
+    "Caltech-101 Veri Kümesi - Örnek Eğitim Resimleri",
+    fontsize=20,
+    fontweight="bold"
+)
+
+for i, sinif in enumerate(siniflar):
+
+    secilen = rng.sample(resimler[i], 5)
+
+    for j, yol in enumerate(secilen):
+
+        # Resmi oku
+        resim = cv2.imread(yol)
+
+        if resim is None:
+            raise ValueError(f"Resim okunamadı: {yol}")
+
+        # BGR -> RGB
+        resim = cv2.cvtColor(resim, cv2.COLOR_BGR2RGB)
+
+        # Resmi göster
+        axes[i, j].imshow(resim)
+
+        axes[i, j].set_title(
+            f"{sinif}\n{os.path.basename(yol)}",
+            fontsize=10
+        )
+
+        axes[i, j].axis("off")
+
+plt.tight_layout(rect=[0, 0, 1, 0.96])
+plt.show()
