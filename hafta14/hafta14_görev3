@@ -1,0 +1,1314 @@
+# ============================================================
+# HAFTA 14 - GÖREV 3
+# ÖKLİD MESAFESİ İLE KNN SINIFLANDIRMASI
+# KENDİ KNN VE OPENCV KNEAREST KARŞILAŞTIRMASI
+# ============================================================
+
+import os
+import subprocess
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import cv2
+
+from IPython.display import display
+from sklearn.metrics import confusion_matrix
+
+os.chdir("/content")
+
+# ============================================================
+# 1. VERİ KÜMESİ DOSYA YOLLARI
+# ============================================================
+
+dosya_yolu = "/content/101_ObjectCategories.tar.gz"
+veri_yolu = "/content/101_ObjectCategories"
+
+train_yolu = "/content/train.txt"
+test_yolu = "/content/test.txt"
+
+egitim_yolu = "/content/egitim.yml"
+test_matris_yolu = "/content/test.yml"
+
+siniflar = [
+    "airplanes",
+    "Motorbikes",
+    "watch",
+    "bonsai",
+    "butterfly"
+]
+
+k_degerleri = [1, 3, 5]
+
+# Dosya kontrolü
+for yol in [
+    veri_yolu,
+    train_yolu,
+    test_yolu,
+    egitim_yolu,
+    test_matris_yolu
+]:
+
+    if not os.path.exists(yol):
+
+        raise FileNotFoundError(
+            f"{yol} bulunamadı. Önce Görev 1 ve 2'yi çalıştırınız."
+        )
+
+print("✅ Veri kümesi bulundu.")
+print("✅ Eğitim ve test matrisleri bulundu.")
+
+# ============================================================
+# 2. OPENCV C++ KONTROLÜ
+# ============================================================
+
+if subprocess.run(
+    ["pkg-config", "--exists", "opencv4"]
+).returncode != 0:
+
+    subprocess.run(
+        ["apt-get", "update", "-qq"],
+        check=True
+    )
+
+    subprocess.run(
+        ["apt-get", "install", "-y", "-qq", "libopencv-dev"],
+        check=True
+    )
+
+# ============================================================
+# 3. C++ KODU
+# ============================================================
+
+cpp_kodu = r'''
+
+#include <opencv2/core.hpp>
+#include <opencv2/ml.hpp>
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <string>
+
+using namespace std;
+using namespace cv;
+using namespace cv::ml;
+
+// ============================================================
+// 1. ÖKLİD MESAFESİ
+// ============================================================
+
+double oklidMesafesi(
+    const Mat& x,
+    const Mat& y
+) {
+
+    double toplam = 0.0;
+
+    const float* a = x.ptr<float>(0);
+    const float* b = y.ptr<float>(0);
+
+    for(int i = 0; i < x.cols; i++) {
+
+        double fark =
+            static_cast<double>(a[i]) - b[i];
+
+        toplam += fark * fark;
+    }
+
+    return sqrt(toplam);
+}
+
+// ============================================================
+// 2. EN YAKIN KOMŞULARIN BULUNMASI
+// ============================================================
+
+vector<pair<double, int>> komsulariBul(
+    const Mat& X_train,
+    const Mat& testResmi
+) {
+
+    vector<pair<double, int>> mesafeler;
+
+    mesafeler.reserve(X_train.rows);
+
+    for(int i = 0; i < X_train.rows; i++) {
+
+        double mesafe = oklidMesafesi(
+            testResmi,
+            X_train.row(i)
+        );
+
+        mesafeler.push_back({mesafe, i});
+    }
+
+    // Küçükten büyüğe sırala
+    sort(mesafeler.begin(), mesafeler.end());
+
+    return mesafeler;
+}
+
+// ============================================================
+// 3. KENDİ KNN ALGORİTMAMIZ
+// ============================================================
+
+int kendiKNN(
+    const vector<pair<double, int>>& mesafeler,
+    const Mat& Y_train,
+    int k
+) {
+
+    vector<int> oylar(5, 0);
+
+    // En yakın k komşunun etiketlerini al
+    for(int i = 0; i < k; i++) {
+
+        int satir = mesafeler[i].second;
+
+        int etiket = Y_train.at<int>(satir, 0);
+
+        oylar[etiket]++;
+    }
+
+    // Çoğunluk oylaması
+    int tahmin = 0;
+    int enFazlaOy = -1;
+
+    for(int i = 0; i < 5; i++) {
+
+        if(oylar[i] > enFazlaOy) {
+
+            enFazlaOy = oylar[i];
+
+            tahmin = i;
+        }
+    }
+
+    return tahmin;
+}
+
+// ============================================================
+// 4. DOĞRULUK HESAPLAMA
+// ============================================================
+
+double dogruluk(
+    const Mat& gercek,
+    const Mat& tahmin
+) {
+
+    int dogru = 0;
+
+    for(int i = 0; i < gercek.rows; i++) {
+
+        if(gercek.at<int>(i, 0) ==
+           tahmin.at<int>(i, 0)) {
+
+            dogru++;
+        }
+    }
+
+    return 100.0 * dogru / gercek.rows;
+}
+
+// ============================================================
+// 5. ANA PROGRAM
+// ============================================================
+
+int main() {
+
+    string veriYolu =
+        "/content/101_ObjectCategories/";
+
+    Mat X_train, Y_train;
+    Mat X_test, Y_test;
+
+    vector<int> kDegerleri = {1, 3, 5};
+
+    // ========================================================
+    // EĞİTİM VERİLERİNİN OKUNMASI
+    // ========================================================
+
+    FileStorage egitim(
+        "/content/egitim.yml",
+        FileStorage::READ
+    );
+
+    if(!egitim.isOpened()) {
+
+        cerr << "Egitim dosyasi acilamadi!" << endl;
+
+        return 1;
+    }
+
+    egitim["X_train"] >> X_train;
+    egitim["Y_train"] >> Y_train;
+
+    egitim.release();
+
+    // ========================================================
+    // TEST VERİLERİNİN OKUNMASI
+    // ========================================================
+
+    FileStorage test(
+        "/content/test.yml",
+        FileStorage::READ
+    );
+
+    if(!test.isOpened()) {
+
+        cerr << "Test dosyasi acilamadi!" << endl;
+
+        return 1;
+    }
+
+    test["X_test"] >> X_test;
+    test["Y_test"] >> Y_test;
+
+    test.release();
+
+    // ========================================================
+    // MATRİS KONTROLLERİ
+    // ========================================================
+
+    CV_Assert(!X_train.empty());
+    CV_Assert(!X_test.empty());
+
+    CV_Assert(X_train.type() == CV_32F);
+    CV_Assert(X_test.type() == CV_32F);
+
+    CV_Assert(Y_train.type() == CV_32S);
+    CV_Assert(Y_test.type() == CV_32S);
+
+    CV_Assert(X_train.rows == Y_train.rows);
+    CV_Assert(X_test.rows == Y_test.rows);
+
+    CV_Assert(X_train.cols == X_test.cols);
+    CV_Assert(X_train.rows >= 5);
+
+    CV_Assert(checkRange(X_train));
+    CV_Assert(checkRange(X_test));
+
+    CV_Assert(checkRange(Y_train, true, nullptr, 0, 5));
+    CV_Assert(checkRange(Y_test, true, nullptr, 0, 5));
+
+    cout << "========================================================\n";
+    cout << "           GOREV 3 - KNN SINIFLANDIRMA\n";
+    cout << "========================================================\n";
+
+    cout << "OpenCV Surumu       : " << CV_VERSION << endl;
+    cout << "Veri yolu           : " << veriYolu << endl;
+    cout << "Egitim resim sayisi : " << X_train.rows << endl;
+    cout << "Test resim sayisi   : " << X_test.rows << endl;
+    cout << "Oznitelik sayisi    : " << X_train.cols << endl;
+    cout << "Sinif sayisi        : 5" << endl;
+    cout << "Mesafe olcutu       : Oklid" << endl;
+    cout << "K degerleri         : 1, 3, 5" << endl;
+
+    // ========================================================
+    // OPENCV KNEAREST MODELİ
+    // ========================================================
+
+    Ptr<KNearest> knn = KNearest::create();
+
+    knn->setIsClassifier(true);
+
+    knn->setAlgorithmType(KNearest::BRUTE_FORCE);
+
+    Mat Y_train_float;
+
+    Y_train.convertTo(Y_train_float, CV_32F);
+
+    // Yalnızca eğitim verileriyle eğit
+    bool egitildi = knn->train(
+        X_train,
+        ROW_SAMPLE,
+        Y_train_float
+    );
+
+    if(!egitildi) {
+
+        cerr << "Model egitilemedi!" << endl;
+
+        return 1;
+    }
+
+    // Modeli kaydet
+    knn->save("/content/knn_model.xml");
+
+    cout << "\nOpenCV KNN modeli egitildi." << endl;
+
+    // ========================================================
+    // KENDİ KNN MESAFELERİMİZ
+    // ========================================================
+
+    cout << "\nOklid mesafeleri hesaplaniyor..." << endl;
+
+    vector<vector<pair<double, int>>> tumMesafeler;
+
+    // Komşuları görselleştirme için kaydet
+    ofstream komsuDosyasi(
+        "/content/komsular.txt"
+    );
+
+    if(!komsuDosyasi.is_open()) {
+        return 1;
+    }
+
+    komsuDosyasi << setprecision(12);
+
+    for(int i = 0; i < X_test.rows; i++) {
+
+        auto mesafeler = komsulariBul(
+            X_train,
+            X_test.row(i)
+        );
+
+        tumMesafeler.push_back(mesafeler);
+
+        // Her test resmi için en yakın 5 komşu
+        for(int j = 0; j < 5; j++) {
+
+            int satir = mesafeler[j].second;
+
+            double uzaklik = mesafeler[j].first;
+
+            int etiket = Y_train.at<int>(satir, 0);
+
+            komsuDosyasi
+                << i << " "
+                << j + 1 << " "
+                << satir << " "
+                << etiket << " "
+                << uzaklik << "\n";
+        }
+    }
+
+    komsuDosyasi.close();
+
+    cout << "Mesafeler hesaplandi." << endl;
+
+    // ========================================================
+    // SONUÇ DOSYALARI
+    // ========================================================
+
+    ofstream tablo(
+        "/content/knn_tablo.txt"
+    );
+
+    FileStorage sonucDosyasi(
+        "/content/knn_sonuclari.yml",
+        FileStorage::WRITE
+    );
+
+    CV_Assert(tablo.is_open());
+    CV_Assert(sonucDosyasi.isOpened());
+
+    cout << fixed << setprecision(2);
+
+    // ========================================================
+    // K = 1, 3, 5 KARŞILAŞTIRMASI
+    // ========================================================
+
+    for(int k : kDegerleri) {
+
+        cout << "\n========================================================\n";
+        cout << "                       K = " << k << endl;
+        cout << "========================================================\n";
+
+        // ----------------------------------------------------
+        // KENDİ KNN
+        // ----------------------------------------------------
+
+        Mat kendiTahmin = Mat::zeros(
+            X_test.rows,
+            1,
+            CV_32S
+        );
+
+        for(int i = 0; i < X_test.rows; i++) {
+
+            kendiTahmin.at<int>(i, 0) = kendiKNN(
+                tumMesafeler[i],
+                Y_train,
+                k
+            );
+        }
+
+        // ----------------------------------------------------
+        // OPENCV KNN
+        // ----------------------------------------------------
+
+        Mat opencvTahminFloat;
+        Mat opencvTahmin;
+
+        knn->findNearest(
+            X_test,
+            k,
+            opencvTahminFloat
+        );
+
+        opencvTahminFloat.convertTo(
+            opencvTahmin,
+            CV_32S
+        );
+
+        // ----------------------------------------------------
+        // DOĞRULUK HESAPLAMA
+        // ----------------------------------------------------
+
+        double kendiDogruluk = dogruluk(
+            Y_test,
+            kendiTahmin
+        );
+
+        double opencvDogruluk = dogruluk(
+            Y_test,
+            opencvTahmin
+        );
+
+        int kendiDogru = countNonZero(
+            kendiTahmin == Y_test
+        );
+
+        int opencvDogru = countNonZero(
+            opencvTahmin == Y_test
+        );
+
+        int farkli = countNonZero(
+            kendiTahmin != opencvTahmin
+        );
+
+        double uyum =
+            100.0 * (X_test.rows - farkli)
+            / X_test.rows;
+
+        // ----------------------------------------------------
+        // EKRANA YAZDIR
+        // ----------------------------------------------------
+
+        cout << "\nKENDI KNN ALGORITMAMIZ\n";
+
+        cout << "Dogru tahmin  : "
+             << kendiDogru << endl;
+
+        cout << "Yanlis tahmin : "
+             << X_test.rows - kendiDogru << endl;
+
+        cout << "Dogruluk      : %"
+             << kendiDogruluk << endl;
+
+        cout << "\nOPENCV KNEAREST\n";
+
+        cout << "Dogru tahmin  : "
+             << opencvDogru << endl;
+
+        cout << "Yanlis tahmin : "
+             << X_test.rows - opencvDogru << endl;
+
+        cout << "Dogruluk      : %"
+             << opencvDogruluk << endl;
+
+        cout << "\nKARSILASTIRMA\n";
+
+        cout << "Ayni tahmin   : "
+             << X_test.rows - farkli << endl;
+
+        cout << "Farkli tahmin : "
+             << farkli << endl;
+
+        cout << "Uyum orani    : %"
+             << uyum << endl;
+
+        // ----------------------------------------------------
+        // TABLO VERİLERİNİ KAYDET
+        // ----------------------------------------------------
+
+        tablo << setprecision(12)
+              << k << " "
+              << kendiDogruluk << " "
+              << opencvDogruluk << " "
+              << kendiDogru << " "
+              << opencvDogru << " "
+              << farkli << " "
+              << uyum << "\n";
+
+        // ----------------------------------------------------
+        // TAHMİNLERİ KAYDET
+        // ----------------------------------------------------
+
+        ofstream tahminDosyasi(
+            "/content/tahmin_k" +
+            to_string(k) + ".txt"
+        );
+
+        CV_Assert(tahminDosyasi.is_open());
+
+        for(int i = 0; i < X_test.rows; i++) {
+
+            tahminDosyasi
+                << Y_test.at<int>(i, 0) << " "
+                << kendiTahmin.at<int>(i, 0) << " "
+                << opencvTahmin.at<int>(i, 0) << "\n";
+        }
+
+        tahminDosyasi.close();
+
+        // Görev 5 için kaydet
+        sonucDosyasi
+            << ("Kendi_KNN_" + to_string(k))
+            << kendiTahmin;
+
+        sonucDosyasi
+            << ("OpenCV_KNN_" + to_string(k))
+            << opencvTahmin;
+    }
+
+    tablo.close();
+
+    sonucDosyasi.release();
+
+    cout << "\n========================================================\n";
+
+    cout << "KNN siniflandirmasi tamamlandi." << endl;
+
+    cout << "Model ve tahminler kaydedildi." << endl;
+
+    return 0;
+}
+'''
+
+# ============================================================
+# 4. C++ DERLEME VE ÇALIŞTIRMA
+# ============================================================
+
+with open("/content/gorev3.cpp", "w") as f:
+    f.write(cpp_kodu)
+
+print("\n⏳ C++ kodu derleniyor...", flush=True)
+
+subprocess.run(
+    "g++ -std=c++17 -O2 /content/gorev3.cpp "
+    "-o /content/gorev3 "
+    "$(pkg-config --cflags --libs opencv4)",
+    shell=True,
+    check=True
+)
+
+print("✅ Derleme tamamlandı.")
+print("⏳ KNN sınıflandırması başlatılıyor...\n", flush=True)
+
+islem = subprocess.Popen(
+    ["/content/gorev3"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True
+)
+
+for satir in islem.stdout:
+    print(satir, end="", flush=True)
+
+if islem.wait() != 0:
+    raise RuntimeError("C++ programında hata oluştu.")
+
+# ============================================================
+# 5. SONUÇLARIN OKUNMASI
+# ============================================================
+
+tablo = np.loadtxt(
+    "/content/knn_tablo.txt",
+    ndmin=2
+)
+
+tahminler = {}
+
+for k in k_degerleri:
+
+    tahminler[k] = np.loadtxt(
+        f"/content/tahmin_k{k}.txt",
+        dtype=int,
+        ndmin=2
+    )
+
+komsular = np.loadtxt(
+    "/content/komsular.txt",
+    ndmin=2
+)
+
+# Resim yollarını oku
+def liste_oku(dosya):
+
+    yollar = []
+    etiketler = []
+
+    with open(dosya, "r") as f:
+
+        for satir in f:
+
+            yol, etiket = satir.strip().rsplit(" ", 1)
+
+            yollar.append(yol)
+            etiketler.append(int(etiket))
+
+    return yollar, np.array(etiketler)
+
+
+train_resimleri, train_etiketleri = liste_oku(train_yolu)
+
+test_resimleri, test_etiketleri = liste_oku(test_yolu)
+
+# Etiket sırasının kontrolü
+for k in k_degerleri:
+
+    assert np.array_equal(
+        tahminler[k][:, 0],
+        test_etiketleri
+    ), "Test listesi ve matris etiketleri uyuşmuyor."
+
+
+def resim_oku(yol):
+
+    resim = cv2.imread(yol)
+
+    if resim is None:
+        raise ValueError(f"Resim okunamadı: {yol}")
+
+    return cv2.cvtColor(resim, cv2.COLOR_BGR2RGB)
+
+
+# ============================================================
+# 6. GÖRSEL ÇIKTI 1 - KARŞILAŞTIRMA TABLOSU
+# ============================================================
+
+print("\n" + "=" * 65)
+print("KNN SINIFLANDIRMA SONUÇLARI")
+print("=" * 65)
+
+df = pd.DataFrame({
+
+    "K": tablo[:, 0].astype(int),
+
+    "Kendi KNN (%)": tablo[:, 1],
+
+    "OpenCV KNN (%)": tablo[:, 2],
+
+    "Kendi Doğru": tablo[:, 3].astype(int),
+
+    "OpenCV Doğru": tablo[:, 4].astype(int),
+
+    "Farklı Tahmin": tablo[:, 5].astype(int),
+
+    "Uyum (%)": tablo[:, 6]
+
+})
+
+display(
+    df.style
+    .format({
+        "Kendi KNN (%)": "{:.2f}",
+        "OpenCV KNN (%)": "{:.2f}",
+        "Uyum (%)": "{:.2f}"
+    })
+    .background_gradient(
+        cmap="Blues",
+        subset=[
+            "Kendi KNN (%)",
+            "OpenCV KNN (%)"
+        ],
+        vmin=0,
+        vmax=100
+    )
+    .set_properties(**{
+        "text-align": "center"
+    })
+    .hide(axis="index")
+)
+
+# ============================================================
+# 7. GÖRSEL ÇIKTI 2 - DOĞRULUK KARŞILAŞTIRMASI
+# ============================================================
+
+fig, axes = plt.subplots(1, 2, figsize=(17, 6))
+
+x = np.arange(len(k_degerleri))
+
+genislik = 0.35
+
+renk1 = "#2563EB"
+renk2 = "#F97316"
+
+# Sütun grafiği
+b1 = axes[0].bar(
+    x - genislik / 2,
+    tablo[:, 1],
+    genislik,
+    label="Kendi KNN",
+    color=renk1
+)
+
+b2 = axes[0].bar(
+    x + genislik / 2,
+    tablo[:, 2],
+    genislik,
+    label="OpenCV KNN",
+    color=renk2
+)
+
+axes[0].bar_label(
+    b1,
+    fmt="%.2f%%",
+    padding=4,
+    fontsize=11
+)
+
+axes[0].bar_label(
+    b2,
+    fmt="%.2f%%",
+    padding=4,
+    fontsize=11
+)
+
+axes[0].set_xticks(x)
+
+axes[0].set_xticklabels([
+    "k = 1",
+    "k = 3",
+    "k = 5"
+])
+
+axes[0].set_ylim(0, 115)
+
+axes[0].set_ylabel("Doğruluk (%)")
+
+axes[0].set_title(
+    "KNN Doğruluk Karşılaştırması",
+    fontsize=15,
+    fontweight="bold"
+)
+
+axes[0].legend()
+
+axes[0].grid(axis="y", alpha=0.25)
+
+# Çizgi grafiği
+axes[1].plot(
+    k_degerleri,
+    tablo[:, 1],
+    marker="o",
+    markersize=11,
+    linewidth=3,
+    color=renk1,
+    label="Kendi KNN"
+)
+
+axes[1].plot(
+    k_degerleri,
+    tablo[:, 2],
+    marker="x",
+    markersize=10,
+    linewidth=2,
+    linestyle="--",
+    color=renk2,
+    label="OpenCV KNN"
+)
+
+axes[1].set_xticks(k_degerleri)
+
+axes[1].set_xlabel("Komşu sayısı (k)")
+
+axes[1].set_ylabel("Doğruluk (%)")
+
+axes[1].set_title(
+    "K Değerinin Başarıya Etkisi",
+    fontsize=15,
+    fontweight="bold"
+)
+
+axes[1].legend()
+
+axes[1].grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 8. GÖRSEL ÇIKTI 3 - KARIŞIKLIK MATRİSLERİ
+# ============================================================
+
+fig, axes = plt.subplots(2, 3, figsize=(21, 12))
+
+fig.suptitle(
+    "KNN Karışıklık Matrisleri",
+    fontsize=22,
+    fontweight="bold",
+    y=1.01
+)
+
+maksimum = max(
+    np.bincount(test_etiketleri, minlength=5)
+)
+
+for j, k in enumerate(k_degerleri):
+
+    gercek = tahminler[k][:, 0]
+
+    kendi = tahminler[k][:, 1]
+
+    opencv = tahminler[k][:, 2]
+
+    # Kendi KNN
+    cm_kendi = confusion_matrix(
+        gercek,
+        kendi,
+        labels=range(5)
+    )
+
+    sns.heatmap(
+        cm_kendi,
+        annot=True,
+        fmt="d",
+        cmap="Blues",
+        xticklabels=siniflar,
+        yticklabels=siniflar,
+        linewidths=1,
+        linecolor="white",
+        square=True,
+        vmin=0,
+        vmax=maksimum,
+        annot_kws={"size": 13},
+        ax=axes[0, j]
+    )
+
+    axes[0, j].set_title(
+        f"Kendi KNN — k = {k}\n"
+        f"Doğruluk: %{tablo[j, 1]:.2f}",
+        fontsize=14,
+        fontweight="bold"
+    )
+
+    axes[0, j].set_xlabel("Tahmin edilen sınıf")
+    axes[0, j].set_ylabel("Gerçek sınıf")
+
+    # OpenCV KNN
+    cm_opencv = confusion_matrix(
+        gercek,
+        opencv,
+        labels=range(5)
+    )
+
+    sns.heatmap(
+        cm_opencv,
+        annot=True,
+        fmt="d",
+        cmap="Oranges",
+        xticklabels=siniflar,
+        yticklabels=siniflar,
+        linewidths=1,
+        linecolor="white",
+        square=True,
+        vmin=0,
+        vmax=maksimum,
+        annot_kws={"size": 13},
+        ax=axes[1, j]
+    )
+
+    axes[1, j].set_title(
+        f"OpenCV KNN — k = {k}\n"
+        f"Doğruluk: %{tablo[j, 2]:.2f}",
+        fontsize=14,
+        fontweight="bold"
+    )
+
+    axes[1, j].set_xlabel("Tahmin edilen sınıf")
+    axes[1, j].set_ylabel("Gerçek sınıf")
+
+    for i in range(2):
+
+        axes[i, j].tick_params(
+            axis="x",
+            rotation=35
+        )
+
+        axes[i, j].tick_params(
+            axis="y",
+            rotation=0
+        )
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 9. GÖRSEL ÇIKTI 4 - RESİMLER ÜZERİNDE TAHMİNLER
+# ============================================================
+
+# Her sınıftan aynı örnekleri seç
+rng = np.random.default_rng(42)
+
+ornek_indeksler = []
+
+for etiket in range(5):
+
+    indeksler = np.where(
+        test_etiketleri == etiket
+    )[0]
+
+    secilen = rng.choice(
+        indeksler,
+        size=min(2, len(indeksler)),
+        replace=False
+    )
+
+    ornek_indeksler.extend(secilen)
+
+fig, axes = plt.subplots(
+    len(ornek_indeksler),
+    4,
+    figsize=(17, 3.1 * len(ornek_indeksler)),
+    squeeze=False
+)
+
+fig.suptitle(
+    "Test Resimleri — Gerçek ve Tahmin Edilen Sınıflar\n"
+    "Yeşil: Doğru   |   Kırmızı: Yanlış   |   Turuncu: Yöntemler Farklı",
+    fontsize=18,
+    fontweight="bold",
+    y=1.005
+)
+
+for satir, indeks in enumerate(ornek_indeksler):
+
+    gercek = test_etiketleri[indeks]
+
+    resim = resim_oku(test_resimleri[indeks])
+
+    # Gerçek görüntü
+    axes[satir, 0].imshow(resim)
+
+    axes[satir, 0].set_title(
+        f"Gerçek: {siniflar[gercek]}",
+        fontsize=12,
+        fontweight="bold",
+        color="#1E3A8A"
+    )
+
+    axes[satir, 0].axis("off")
+
+    for sutun, k in enumerate(k_degerleri, start=1):
+
+        kendi = tahminler[k][indeks, 1]
+
+        opencv = tahminler[k][indeks, 2]
+
+        if kendi != opencv:
+
+            renk = "#D97706"
+
+        elif kendi == gercek:
+
+            renk = "#15803D"
+
+        else:
+
+            renk = "#DC2626"
+
+        axes[satir, sutun].imshow(resim)
+
+        axes[satir, sutun].set_title(
+            f"k = {k}\n"
+            f"Kendi: {siniflar[kendi]}\n"
+            f"OpenCV: {siniflar[opencv]}",
+            fontsize=11,
+            color=renk,
+            fontweight="bold"
+        )
+
+        axes[satir, sutun].set_xticks([])
+        axes[satir, sutun].set_yticks([])
+
+        for cerceve in axes[satir, sutun].spines.values():
+
+            cerceve.set_color(renk)
+            cerceve.set_linewidth(3)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 10. GÖRSEL ÇIKTI 5 - EN YAKIN 5 KOMŞU
+# ============================================================
+
+fig, axes = plt.subplots(
+    5, 6,
+    figsize=(23, 17)
+)
+
+fig.suptitle(
+    "Öklid Mesafesine Göre En Yakın 5 Eğitim Resmi\n"
+    "Mavi: Test resmi   |   Yeşil: Aynı sınıf   |   Kırmızı: Farklı sınıf",
+    fontsize=20,
+    fontweight="bold",
+    y=1.01
+)
+
+for i in range(5):
+
+    indeks = np.where(
+        test_etiketleri == i
+    )[0][0]
+
+    gercek = test_etiketleri[indeks]
+
+    test_resmi = resim_oku(
+        test_resimleri[indeks]
+    )
+
+    # Test görüntüsü
+    axes[i, 0].imshow(test_resmi)
+
+    axes[i, 0].set_title(
+        f"Test Resmi\n{siniflar[gercek]}",
+        fontsize=13,
+        color="#2563EB",
+        fontweight="bold"
+    )
+
+    axes[i, 0].set_xticks([])
+    axes[i, 0].set_yticks([])
+
+    for cerceve in axes[i, 0].spines.values():
+
+        cerceve.set_color("#2563EB")
+        cerceve.set_linewidth(3)
+
+    # C++ ile bulunan en yakın 5 komşu
+    yakinlar = komsular[
+        komsular[:, 0].astype(int) == indeks
+    ]
+
+    for j in range(5):
+
+        train_indeks = int(yakinlar[j, 2])
+
+        etiket = int(yakinlar[j, 3])
+
+        mesafe = yakinlar[j, 4]
+
+        assert train_etiketleri[train_indeks] == etiket
+
+        resim = resim_oku(
+            train_resimleri[train_indeks]
+        )
+
+        renk = (
+            "#15803D"
+            if etiket == gercek
+            else "#DC2626"
+        )
+
+        axes[i, j+1].imshow(resim)
+
+        axes[i, j+1].set_title(
+            f"{j+1}. Komşu\n"
+            f"{siniflar[etiket]}\n"
+            f"d = {mesafe:.4f}",
+            fontsize=11,
+            color=renk,
+            fontweight="bold"
+        )
+
+        axes[i, j+1].set_xticks([])
+        axes[i, j+1].set_yticks([])
+
+        for cerceve in axes[i, j+1].spines.values():
+
+            cerceve.set_color(renk)
+            cerceve.set_linewidth(3)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 11. GÖRSEL ÇIKTI 6 - YANLIŞ SINIFLANDIRILAN RESİMLER
+# ============================================================
+
+# Örnek inceleme için sabit k = 3
+k = 3
+
+gercek = tahminler[k][:, 0]
+tahmin = tahminler[k][:, 1]
+
+yanlis_indeksler = np.where(
+    gercek != tahmin
+)[0]
+
+print("\n" + "=" * 60)
+print("YANLIŞ SINIFLANDIRILAN RESİMLER — KENDİ KNN (k=3)")
+print("=" * 60)
+
+print(f"Toplam yanlış tahmin: {len(yanlis_indeksler)}")
+
+if len(yanlis_indeksler) > 0:
+
+    adet = min(10, len(yanlis_indeksler))
+
+    secilen = rng.choice(
+        yanlis_indeksler,
+        size=adet,
+        replace=False
+    )
+
+    satir_sayisi = int(np.ceil(adet / 5))
+
+    fig, axes = plt.subplots(
+        satir_sayisi,
+        5,
+        figsize=(20, 4.5 * satir_sayisi),
+        squeeze=False
+    )
+
+    fig.suptitle(
+        "Yanlış Sınıflandırılan Test Resimleri — k = 3",
+        fontsize=19,
+        fontweight="bold"
+    )
+
+    for ax in axes.flat:
+        ax.axis("off")
+
+    for ax, indeks in zip(axes.flat, secilen):
+
+        resim = resim_oku(
+            test_resimleri[indeks]
+        )
+
+        ax.imshow(resim)
+
+        ax.set_title(
+            f"Gerçek: {siniflar[gercek[indeks]]}\n"
+            f"Tahmin: {siniflar[tahmin[indeks]]}",
+            color="#DC2626",
+            fontsize=12,
+            fontweight="bold"
+        )
+
+        ax.axis("off")
+
+    plt.tight_layout(rect=[0, 0, 1, 0.93])
+    plt.show()
+
+else:
+
+    print("Tüm resimler doğru sınıflandırıldı.")
+
+# ============================================================
+# 12. GÖRSEL ÇIKTI 7 - SINIF BAZINDA BAŞARI
+# ============================================================
+
+sinif_sonuclari = []
+
+for k in k_degerleri:
+
+    gercek = tahminler[k][:, 0]
+    tahmin = tahminler[k][:, 1]
+
+    oranlar = []
+
+    for etiket in range(5):
+
+        maske = gercek == etiket
+
+        oran = np.mean(
+            tahmin[maske] == gercek[maske]
+        ) * 100
+
+        oranlar.append(oran)
+
+    sinif_sonuclari.append(oranlar)
+
+sinif_df = pd.DataFrame(
+    sinif_sonuclari,
+    columns=siniflar,
+    index=["k = 1", "k = 3", "k = 5"]
+)
+
+plt.figure(figsize=(13, 5))
+
+sns.heatmap(
+    sinif_df,
+    annot=True,
+    fmt=".2f",
+    cmap="YlGnBu",
+    vmin=0,
+    vmax=100,
+    linewidths=1,
+    linecolor="white",
+    annot_kws={"size": 13},
+    cbar_kws={"label": "Sınıf bazında başarı (%)"}
+)
+
+plt.title(
+    "Kendi KNN Algoritmamız — Sınıf Bazında Doğru Tanıma Oranları",
+    fontsize=16,
+    fontweight="bold",
+    pad=15
+)
+
+plt.xlabel("Sınıflar")
+plt.ylabel("Komşu sayısı")
+plt.yticks(rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 13. GENEL SONUÇ
+# ============================================================
+
+print("\n" + "=" * 65)
+print("GÖREV 3 — GENEL DEĞERLENDİRME")
+print("=" * 65)
+
+for i, k in enumerate(k_degerleri):
+
+    print(f"\nk = {k}")
+
+    print(
+        f"Kendi KNN doğruluğu   : %{tablo[i, 1]:.2f}"
+    )
+
+    print(
+        f"OpenCV KNN doğruluğu  : %{tablo[i, 2]:.2f}"
+    )
+
+    print(
+        f"İki yöntemin uyumu    : %{tablo[i, 6]:.2f}"
+    )
+
+    print(
+        f"Farklı tahmin sayısı  : {int(tablo[i, 5])}"
+    )
+
+print("\n" + "=" * 65)
+
+if np.all(tablo[:, 5] == 0):
+
+    print("✅ İki algoritma tüm test resimlerinde aynı tahmini yaptı.")
+
+else:
+
+    print("ℹ️ İki algoritma arasında tahmin farklılıkları bulundu.")
+    print("Oy eşitlikleri ve sayısal hassasiyet incelenebilir.")
+
+print("=" * 65)
+
+print("\n✅ Öklid mesafesi hesaplandı.")
+print("✅ Kendi KNN algoritmamız gerçekleştirildi.")
+print("✅ OpenCV KNearest modeli eğitildi.")
+print("✅ k = 1, 3, 5 değerleri karşılaştırıldı.")
+print("✅ Karışıklık matrisleri oluşturuldu.")
+print("✅ En yakın komşular görselleştirildi.")
+print("✅ Yanlış sınıflandırılan resimler gösterildi.")
+print("✅ Model ve tahminler kaydedildi.")
+
+print("\n🎉 GÖREV 3 BAŞARIYLA TAMAMLANDI.")
