@@ -1,0 +1,2098 @@
+# ============================================================
+# HAFTA 14 - GÖREV 5
+# MODEL PERFORMANSLARININ DEĞERLENDİRİLMESİ
+# ÖZNİTELİK KARŞILAŞTIRMASI
+# CONFUSION MATRIX VE HATA ANALİZİ
+# ============================================================
+
+import os
+import subprocess
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import cv2
+
+from IPython.display import display
+
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    precision_recall_fscore_support
+)
+
+os.chdir("/content")
+
+# ============================================================
+# 1. VERİ KÜMESİ DOSYA YOLLARI
+# ============================================================
+
+dosya_yolu = "/content/101_ObjectCategories.tar.gz"
+
+veri_yolu = "/content/101_ObjectCategories"
+
+train_yolu = "/content/train.txt"
+test_yolu = "/content/test.txt"
+
+egitim_yolu = "/content/egitim.yml"
+test_matris_yolu = "/content/test.yml"
+
+siniflar = [
+    "airplanes",
+    "Motorbikes",
+    "watch",
+    "bonsai",
+    "butterfly"
+]
+
+model_isimleri = [
+    "Kendi KNN k=1",
+    "Kendi KNN k=3",
+    "Kendi KNN k=5",
+    "OpenCV KNN k=1",
+    "OpenCV KNN k=3",
+    "OpenCV KNN k=5",
+    "SVM Linear",
+    "SVM RBF",
+    "Random Forest"
+]
+
+ozellik_isimleri = [
+    "Yalnız Renk",
+    "Yalnız LBP",
+    "Yalnız HoG",
+    "Hepsi Birlikte"
+]
+
+ozellik_boyutlari = [
+    512,
+    256,
+    8100,
+    8868
+]
+
+renkler = [
+    "#2563EB",
+    "#16A34A",
+    "#F97316",
+    "#9333EA"
+]
+
+gerekli_dosyalar = [
+    veri_yolu,
+    train_yolu,
+    test_yolu,
+    egitim_yolu,
+    test_matris_yolu,
+    "/content/tahmin_k1.txt",
+    "/content/tahmin_k3.txt",
+    "/content/tahmin_k5.txt",
+    "/content/gorev4_tahminler.txt"
+]
+
+for yol in gerekli_dosyalar:
+
+    if not os.path.exists(yol):
+
+        raise FileNotFoundError(
+            f"{yol} bulunamadı. Önceki görevleri çalıştırınız."
+        )
+
+os.makedirs("/content/gorev5", exist_ok=True)
+
+print("✅ Veri kümesi bulundu.")
+print("✅ Görev 2 öznitelikleri bulundu.")
+print("✅ Görev 3 KNN sonuçları bulundu.")
+print("✅ Görev 4 model sonuçları bulundu.")
+
+# ============================================================
+# 2. C++ KODU
+# ============================================================
+
+cpp_kodu = r'''
+
+#include <opencv2/core.hpp>
+#include <opencv2/ml.hpp>
+
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <algorithm>
+#include <random>
+#include <cmath>
+#include <iomanip>
+#include <string>
+#include <limits>
+
+using namespace std;
+using namespace cv;
+using namespace cv::ml;
+
+// ============================================================
+// 1. ÖKLİD MESAFESİ
+// ============================================================
+
+double oklid(
+    const Mat& x,
+    const Mat& y
+) {
+
+    double toplam = 0;
+
+    const float* a = x.ptr<float>(0);
+    const float* b = y.ptr<float>(0);
+
+    for(int i = 0; i < x.cols; i++) {
+
+        double fark =
+            static_cast<double>(a[i]) - b[i];
+
+        toplam += fark * fark;
+    }
+
+    return sqrt(toplam);
+}
+
+// ============================================================
+// 2. DOĞRULUK HESAPLAMA
+// ============================================================
+
+double dogruluk(
+    const Mat& gercek,
+    const Mat& tahmin
+) {
+
+    int dogru = countNonZero(
+        gercek == tahmin
+    );
+
+    return 100.0 * dogru / gercek.rows;
+}
+
+// ============================================================
+// 3. KENDİ KNN ALGORİTMAMIZ
+// ============================================================
+
+Mat kendiKNN(
+    const Mat& X_train,
+    const Mat& Y_train,
+    const Mat& X_test,
+    int k
+) {
+
+    Mat sonuc = Mat::zeros(
+        X_test.rows,
+        1,
+        CV_32S
+    );
+
+    for(int i = 0; i < X_test.rows; i++) {
+
+        vector<pair<double, int>> mesafeler;
+
+        for(int j = 0; j < X_train.rows; j++) {
+
+            double mesafe = oklid(
+                X_test.row(i),
+                X_train.row(j)
+            );
+
+            mesafeler.push_back({
+                mesafe,
+                j
+            });
+        }
+
+        sort(
+            mesafeler.begin(),
+            mesafeler.end()
+        );
+
+        vector<int> oylar(5, 0);
+
+        for(int j = 0; j < k; j++) {
+
+            int indeks = mesafeler[j].second;
+
+            int etiket = Y_train.at<int>(
+                indeks, 0
+            );
+
+            oylar[etiket]++;
+        }
+
+        int tahmin = max_element(
+            oylar.begin(),
+            oylar.end()
+        ) - oylar.begin();
+
+        sonuc.at<int>(i, 0) = tahmin;
+    }
+
+    return sonuc;
+}
+
+// ============================================================
+// 4. MODEL EĞİTİMİ VE TAHMİN
+// ============================================================
+
+Mat modelEgitTahmin(
+    int modelNo,
+    const Mat& X_train,
+    const Mat& Y_train,
+    const Mat& X_test,
+    int icKatSayisi
+) {
+
+    setRNGSeed(42);
+
+    Mat tahmin;
+    Mat sonuc;
+
+    int kDegerleri[] = {1, 3, 5};
+
+    // --------------------------------------------------------
+    // KENDİ KNN
+    // --------------------------------------------------------
+
+    if(modelNo >= 0 && modelNo <= 2) {
+
+        return kendiKNN(
+            X_train,
+            Y_train,
+            X_test,
+            kDegerleri[modelNo]
+        );
+    }
+
+    // --------------------------------------------------------
+    // OPENCV KNN
+    // --------------------------------------------------------
+
+    if(modelNo >= 3 && modelNo <= 5) {
+
+        Ptr<KNearest> knn = KNearest::create();
+
+        knn->setIsClassifier(true);
+
+        knn->setAlgorithmType(
+            KNearest::BRUTE_FORCE
+        );
+
+        Mat Y_float;
+
+        Y_train.convertTo(
+            Y_float,
+            CV_32F
+        );
+
+        CV_Assert(
+            knn->train(
+                X_train,
+                ROW_SAMPLE,
+                Y_float
+            )
+        );
+
+        knn->findNearest(
+            X_test,
+            kDegerleri[modelNo - 3],
+            tahmin
+        );
+    }
+
+    // --------------------------------------------------------
+    // SVM LINEAR VE RBF
+    // --------------------------------------------------------
+
+    else if(modelNo == 6 || modelNo == 7) {
+
+        Ptr<SVM> svm = SVM::create();
+
+        svm->setType(SVM::C_SVC);
+
+        svm->setKernel(
+            modelNo == 6
+            ? SVM::LINEAR
+            : SVM::RBF
+        );
+
+        svm->setTermCriteria(
+            TermCriteria(
+                TermCriteria::MAX_ITER +
+                TermCriteria::EPS,
+                10000,
+                1e-6
+            )
+        );
+
+        Ptr<TrainData> veri = TrainData::create(
+            X_train,
+            ROW_SAMPLE,
+            Y_train
+        );
+
+        ParamGrid C_grid(
+            0.1,
+            101.0,
+            10.0
+        );
+
+        ParamGrid gamma_grid(
+            0.01,
+            10.1,
+            10.0
+        );
+
+        if(modelNo == 6) {
+
+            gamma_grid = ParamGrid(0, 0, 0);
+        }
+
+        bool egitildi = svm->trainAuto(
+            veri,
+            icKatSayisi,
+            C_grid,
+            gamma_grid
+        );
+
+        CV_Assert(egitildi);
+
+        svm->predict(
+            X_test,
+            tahmin
+        );
+    }
+
+    // --------------------------------------------------------
+    // RANDOM FOREST
+    // --------------------------------------------------------
+
+    else if(modelNo == 8) {
+
+        Ptr<RTrees> rf = RTrees::create();
+
+        rf->setMaxDepth(20);
+
+        rf->setMinSampleCount(2);
+
+        rf->setMaxCategories(5);
+
+        rf->setRegressionAccuracy(0);
+
+        rf->setUseSurrogates(false);
+
+        rf->setCalculateVarImportance(false);
+
+        rf->setActiveVarCount(0);
+
+        rf->setTermCriteria(
+            TermCriteria(
+                TermCriteria::MAX_ITER,
+                100,
+                0
+            )
+        );
+
+        CV_Assert(
+            rf->train(
+                X_train,
+                ROW_SAMPLE,
+                Y_train
+            )
+        );
+
+        rf->predict(
+            X_test,
+            tahmin
+        );
+    }
+
+    else {
+
+        CV_Error(
+            Error::StsBadArg,
+            "Gecersiz model numarasi"
+        );
+    }
+
+    tahmin.convertTo(
+        sonuc,
+        CV_32S
+    );
+
+    return sonuc;
+}
+
+// ============================================================
+// 5. SINIF ORANLARINI KORUYAN 5 KATLI AYRIM
+// ============================================================
+
+vector<int> katOlustur(
+    const Mat& Y_train,
+    int katSayisi
+) {
+
+    vector<int> katlar(
+        Y_train.rows,
+        -1
+    );
+
+    mt19937 rng(42);
+
+    for(int sinif = 0; sinif < 5; sinif++) {
+
+        vector<int> indeksler;
+
+        for(int i = 0; i < Y_train.rows; i++) {
+
+            if(Y_train.at<int>(i, 0) == sinif) {
+
+                indeksler.push_back(i);
+            }
+        }
+
+        shuffle(
+            indeksler.begin(),
+            indeksler.end(),
+            rng
+        );
+
+        for(int i = 0; i < indeksler.size(); i++) {
+
+            katlar[indeksler[i]] =
+                i % katSayisi;
+        }
+    }
+
+    return katlar;
+}
+
+// ============================================================
+// 6. ANA PROGRAM
+// ============================================================
+
+int main() {
+
+    setRNGSeed(42);
+
+    string veriYolu =
+        "/content/101_ObjectCategories/";
+
+    vector<string> modelIsimleri = {
+        "Kendi KNN k=1",
+        "Kendi KNN k=3",
+        "Kendi KNN k=5",
+        "OpenCV KNN k=1",
+        "OpenCV KNN k=3",
+        "OpenCV KNN k=5",
+        "SVM Linear",
+        "SVM RBF",
+        "Random Forest"
+    };
+
+    vector<string> ozellikIsimleri = {
+        "Yalniz Renk",
+        "Yalniz LBP",
+        "Yalniz HoG",
+        "Hepsi Birlikte"
+    };
+
+    Mat X_train, Y_train;
+    Mat X_test, Y_test;
+
+    // ========================================================
+    // EĞİTİM VERİLERİNİ OKU
+    // ========================================================
+
+    FileStorage egitim(
+        "/content/egitim.yml",
+        FileStorage::READ
+    );
+
+    CV_Assert(egitim.isOpened());
+
+    egitim["X_train"] >> X_train;
+    egitim["Y_train"] >> Y_train;
+
+    egitim.release();
+
+    CV_Assert(!X_train.empty());
+    CV_Assert(X_train.cols == 8868);
+    CV_Assert(X_train.type() == CV_32F);
+    CV_Assert(Y_train.type() == CV_32S);
+    CV_Assert(X_train.rows == Y_train.rows);
+    CV_Assert(checkRange(X_train));
+    CV_Assert(checkRange(Y_train, true, nullptr, 0, 5));
+
+    cout << fixed << setprecision(2);
+
+    cout << "=================================================\n";
+    cout << "           GOREV 5 - MODEL DEGERLENDIRME\n";
+    cout << "=================================================\n";
+
+    cout << "Veri yolu          : " << veriYolu << endl;
+    cout << "Egitim resim sayisi: " << X_train.rows << endl;
+    cout << "Oznitelik sayisi   : " << X_train.cols << endl;
+
+    // ========================================================
+    // 7. EN İYİ MODELİN CROSS VALIDATION İLE SEÇİLMESİ
+    // ========================================================
+
+    const int katSayisi = 5;
+
+    vector<int> katlar = katOlustur(
+        Y_train,
+        katSayisi
+    );
+
+    vector<int> dogruSayilari(9, 0);
+
+    cout << "\n5-Fold Cross Validation baslatildi..." << endl;
+
+    cout << "Test verileri model seciminde kullanilmiyor."
+         << endl;
+
+    for(int kat = 0; kat < katSayisi; kat++) {
+
+        Mat X_egitim;
+        Mat Y_egitim;
+
+        Mat X_dogrulama;
+        Mat Y_dogrulama;
+
+        for(int i = 0; i < X_train.rows; i++) {
+
+            if(katlar[i] == kat) {
+
+                X_dogrulama.push_back(
+                    X_train.row(i)
+                );
+
+                Y_dogrulama.push_back(
+                    Y_train.row(i)
+                );
+            }
+
+            else {
+
+                X_egitim.push_back(
+                    X_train.row(i)
+                );
+
+                Y_egitim.push_back(
+                    Y_train.row(i)
+                );
+            }
+        }
+
+        cout << "\n--------------------------------------\n";
+        cout << "Kat " << kat + 1
+             << " / " << katSayisi << endl;
+
+        cout << "Egitim: " << X_egitim.rows
+             << " | Dogrulama: "
+             << X_dogrulama.rows << endl;
+
+        for(int model = 0; model < 9; model++) {
+
+            // SVM için iç çapraz doğrulama
+            Mat tahmin = modelEgitTahmin(
+                model,
+                X_egitim,
+                Y_egitim,
+                X_dogrulama,
+                3
+            );
+
+            int dogru = countNonZero(
+                tahmin == Y_dogrulama
+            );
+
+            dogruSayilari[model] += dogru;
+
+            cout << left
+                 << setw(22)
+                 << modelIsimleri[model]
+                 << " : %"
+                 << dogruluk(
+                        Y_dogrulama,
+                        tahmin
+                    )
+                 << endl;
+        }
+    }
+
+    // En yüksek doğrulama başarısına sahip model
+    int enIyiModel = max_element(
+        dogruSayilari.begin(),
+        dogruSayilari.end()
+    ) - dogruSayilari.begin();
+
+    ofstream cvDosya(
+        "/content/gorev5/cv_sonuclari.txt"
+    );
+
+    CV_Assert(cvDosya.is_open());
+
+    cout << "\n=================================================\n";
+    cout << "          CROSS VALIDATION SONUCLARI\n";
+    cout << "=================================================\n";
+
+    for(int i = 0; i < 9; i++) {
+
+        double basari =
+            100.0 * dogruSayilari[i]
+            / X_train.rows;
+
+        cout << left
+             << setw(22)
+             << modelIsimleri[i]
+             << " : %" << basari << endl;
+
+        cvDosya << setprecision(12)
+                << i << " "
+                << basari << "\n";
+    }
+
+    cvDosya.close();
+
+    cout << "\nSECILEN MODEL: "
+         << modelIsimleri[enIyiModel] << endl;
+
+    ofstream modelDosya(
+        "/content/gorev5/en_iyi_model.txt"
+    );
+
+    CV_Assert(modelDosya.is_open());
+
+    modelDosya << enIyiModel << endl;
+
+    modelDosya.close();
+
+    // ========================================================
+    // 8. TEST VERİLERİNİ OKU
+    // ========================================================
+
+    FileStorage test(
+        "/content/test.yml",
+        FileStorage::READ
+    );
+
+    CV_Assert(test.isOpened());
+
+    test["X_test"] >> X_test;
+    test["Y_test"] >> Y_test;
+
+    test.release();
+
+    CV_Assert(!X_test.empty());
+    CV_Assert(X_test.cols == 8868);
+    CV_Assert(X_test.type() == CV_32F);
+    CV_Assert(Y_test.type() == CV_32S);
+    CV_Assert(X_test.rows == Y_test.rows);
+    CV_Assert(checkRange(X_test));
+    CV_Assert(checkRange(Y_test, true, nullptr, 0, 5));
+
+    // ========================================================
+    // 9. ÖZNİTELİK GRUPLARINI AYIR
+    // ========================================================
+
+    vector<Mat> egitimOzellikleri = {
+
+        X_train.colRange(0, 512).clone(),
+
+        X_train.colRange(512, 768).clone(),
+
+        X_train.colRange(768, 8868).clone(),
+
+        X_train.clone()
+    };
+
+    vector<Mat> testOzellikleri = {
+
+        X_test.colRange(0, 512).clone(),
+
+        X_test.colRange(512, 768).clone(),
+
+        X_test.colRange(768, 8868).clone(),
+
+        X_test.clone()
+    };
+
+    // ========================================================
+    // 10. EN İYİ MODELİ 4 FARKLI GRUPLA YENİDEN EĞİT
+    // ========================================================
+
+    cout << "\n=================================================\n";
+    cout << "          OZNITELIK KARSILASTIRMASI\n";
+    cout << "=================================================\n";
+
+    ofstream ozellikDosya(
+        "/content/gorev5/ozellik_sonuclari.txt"
+    );
+
+    CV_Assert(ozellikDosya.is_open());
+
+    vector<Mat> tumTahminler;
+
+    for(int i = 0; i < 4; i++) {
+
+        cout << "\n" << ozellikIsimleri[i]
+             << " ile egitim..." << endl;
+
+        Mat tahmin = modelEgitTahmin(
+            enIyiModel,
+            egitimOzellikleri[i],
+            Y_train,
+            testOzellikleri[i],
+            5
+        );
+
+        tumTahminler.push_back(tahmin);
+
+        double basari = dogruluk(
+            Y_test,
+            tahmin
+        );
+
+        int dogru = countNonZero(
+            Y_test == tahmin
+        );
+
+        int yanlis = Y_test.rows - dogru;
+
+        cout << "Oznitelik boyutu : "
+             << egitimOzellikleri[i].cols
+             << endl;
+
+        cout << "Dogru           : "
+             << dogru << endl;
+
+        cout << "Yanlis          : "
+             << yanlis << endl;
+
+        cout << "Dogruluk        : %"
+             << basari << endl;
+
+        ozellikDosya << setprecision(12)
+                     << i << " "
+                     << egitimOzellikleri[i].cols << " "
+                     << dogru << " "
+                     << yanlis << " "
+                     << basari << "\n";
+    }
+
+    ozellikDosya.close();
+
+    // ========================================================
+    // 11. TAHMİNLERİ KAYDET
+    // ========================================================
+
+    ofstream tahminDosya(
+        "/content/gorev5/ozellik_tahminleri.txt"
+    );
+
+    CV_Assert(tahminDosya.is_open());
+
+    for(int i = 0; i < Y_test.rows; i++) {
+
+        tahminDosya << Y_test.at<int>(i, 0);
+
+        for(int j = 0; j < 4; j++) {
+
+            tahminDosya << " "
+                        << tumTahminler[j].at<int>(i, 0);
+        }
+
+        tahminDosya << "\n";
+    }
+
+    tahminDosya.close();
+
+    // ========================================================
+    // 12. HATA ANALİZİ İÇİN ÖZNİTELİK MESAFELERİ
+    // ========================================================
+
+    ofstream hataDosya(
+        "/content/gorev5/hata_mesafeleri.txt"
+    );
+
+    CV_Assert(hataDosya.is_open());
+
+    // Her test resmi için gerçek ve tahmin edilen sınıfa
+    // ait en yakın eğitim örneklerinin uzaklıklarını hesapla
+
+    for(int i = 0; i < X_test.rows; i++) {
+
+        int gercek = Y_test.at<int>(i, 0);
+
+        int tahmin = tumTahminler[3].at<int>(i, 0);
+
+        hataDosya << i;
+
+        for(int grup = 0; grup < 3; grup++) {
+
+            double gercekMesafe =
+                numeric_limits<double>::max();
+
+            double tahminMesafe =
+                numeric_limits<double>::max();
+
+            for(int j = 0; j < X_train.rows; j++) {
+
+                int etiket = Y_train.at<int>(j, 0);
+
+                if(etiket != gercek &&
+                   etiket != tahmin) {
+
+                    continue;
+                }
+
+                double mesafe = oklid(
+                    testOzellikleri[grup].row(i),
+                    egitimOzellikleri[grup].row(j)
+                );
+
+                if(etiket == gercek) {
+
+                    gercekMesafe = min(
+                        gercekMesafe,
+                        mesafe
+                    );
+                }
+
+                if(etiket == tahmin) {
+
+                    tahminMesafe = min(
+                        tahminMesafe,
+                        mesafe
+                    );
+                }
+            }
+
+            hataDosya << " " << gercekMesafe
+                      << " " << tahminMesafe;
+        }
+
+        hataDosya << "\n";
+    }
+
+    hataDosya.close();
+
+    cout << "\n=================================================\n";
+
+    cout << "GOREV 5 HESAPLAMALARI TAMAMLANDI." << endl;
+
+    return 0;
+}
+'''
+
+# ============================================================
+# 3. C++ DERLEME VE ÇALIŞTIRMA
+# ============================================================
+
+with open("/content/gorev5.cpp", "w") as f:
+    f.write(cpp_kodu)
+
+print("\n⏳ C++ kodu derleniyor...", flush=True)
+
+subprocess.run(
+    "g++ -std=c++17 -O2 /content/gorev5.cpp "
+    "-o /content/gorev5_program "
+    "$(pkg-config --cflags --libs opencv4)",
+    shell=True,
+    check=True
+)
+
+print("✅ Derleme tamamlandı.")
+print("⏳ Çapraz doğrulama başlatılıyor...")
+print("⏳ SVM trainAuto işlemleri zaman alabilir.\n", flush=True)
+
+islem = subprocess.Popen(
+    ["/content/gorev5_program"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True
+)
+
+for satir in islem.stdout:
+    print(satir, end="", flush=True)
+
+if islem.wait() != 0:
+    raise RuntimeError("C++ programında hata oluştu.")
+
+# ============================================================
+# 4. ÖNCEKİ GÖREVLERİN SONUÇLARINI OKU
+# ============================================================
+
+knn1 = np.loadtxt(
+    "/content/tahmin_k1.txt",
+    dtype=int,
+    ndmin=2
+)
+
+knn3 = np.loadtxt(
+    "/content/tahmin_k3.txt",
+    dtype=int,
+    ndmin=2
+)
+
+knn5 = np.loadtxt(
+    "/content/tahmin_k5.txt",
+    dtype=int,
+    ndmin=2
+)
+
+gorev4 = np.loadtxt(
+    "/content/gorev4_tahminler.txt",
+    dtype=int,
+    ndmin=2
+)
+
+gercek = gorev4[:, 0]
+
+model_tahminleri = [
+
+    knn1[:, 1],
+    knn3[:, 1],
+    knn5[:, 1],
+
+    knn1[:, 2],
+    knn3[:, 2],
+    knn5[:, 2],
+
+    gorev4[:, 1],
+    gorev4[:, 2],
+    gorev4[:, 3]
+]
+
+# Görev 5 sonuçları
+cv_sonuclari = np.loadtxt(
+    "/content/gorev5/cv_sonuclari.txt",
+    ndmin=2
+)
+
+en_iyi_indeks = int(
+    np.loadtxt(
+        "/content/gorev5/en_iyi_model.txt"
+    ).item()
+)
+
+en_iyi_model = model_isimleri[en_iyi_indeks]
+
+ozellik_sonuclari = np.loadtxt(
+    "/content/gorev5/ozellik_sonuclari.txt",
+    ndmin=2
+)
+
+ozellik_tahminleri = np.loadtxt(
+    "/content/gorev5/ozellik_tahminleri.txt",
+    dtype=int,
+    ndmin=2
+)
+
+hata_mesafeleri = np.loadtxt(
+    "/content/gorev5/hata_mesafeleri.txt",
+    ndmin=2
+)
+
+# Test resmi yollarını al
+test_resimleri = []
+test_etiketleri = []
+
+with open(test_yolu, "r") as f:
+
+    for satir in f:
+
+        yol, etiket = satir.strip().rsplit(" ", 1)
+
+        test_resimleri.append(yol)
+
+        test_etiketleri.append(int(etiket))
+
+test_etiketleri = np.array(test_etiketleri)
+
+# Veri tutarlılığı kontrolü
+for veri in [
+    knn1,
+    knn3,
+    knn5,
+    gorev4,
+    ozellik_tahminleri
+]:
+
+    assert np.array_equal(
+        veri[:, 0],
+        test_etiketleri
+    ), "Test etiketleri uyuşmuyor. Görevleri tekrar kontrol edin."
+
+
+def resim_oku(yol):
+
+    resim = cv2.imread(yol)
+
+    if resim is None:
+
+        raise ValueError(
+            f"Resim okunamadı: {yol}"
+        )
+
+    return cv2.cvtColor(
+        resim,
+        cv2.COLOR_BGR2RGB
+    )
+
+
+# ============================================================
+# 5. GÖRSEL ÇIKTI 1 - GENEL PERFORMANS TABLOSU
+# ============================================================
+
+sonuclar = []
+
+for i, tahmin in enumerate(model_tahminleri):
+
+    dogru = np.sum(gercek == tahmin)
+
+    yanlis = np.sum(gercek != tahmin)
+
+    accuracy = accuracy_score(
+        gercek,
+        tahmin
+    ) * 100
+
+    precision, recall, f1, _ = (
+        precision_recall_fscore_support(
+            gercek,
+            tahmin,
+            average="macro",
+            zero_division=0
+        )
+    )
+
+    sonuclar.append({
+
+        "Model": model_isimleri[i],
+
+        "Doğru": dogru,
+
+        "Yanlış": yanlis,
+
+        "CV (%)": cv_sonuclari[i, 1],
+
+        "Accuracy (%)": accuracy,
+
+        "Precision (%)": precision * 100,
+
+        "Recall (%)": recall * 100,
+
+        "F1-Score (%)": f1 * 100
+    })
+
+df = pd.DataFrame(sonuclar)
+
+print("\n" + "=" * 75)
+print("TÜM MODELLERİN PERFORMANS KARŞILAŞTIRMASI")
+print("=" * 75)
+
+display(
+    df.style
+    .format({
+        "CV (%)": "{:.2f}",
+        "Accuracy (%)": "{:.2f}",
+        "Precision (%)": "{:.2f}",
+        "Recall (%)": "{:.2f}",
+        "F1-Score (%)": "{:.2f}"
+    })
+    .background_gradient(
+        cmap="YlGnBu",
+        subset=[
+            "CV (%)",
+            "Accuracy (%)",
+            "Precision (%)",
+            "Recall (%)",
+            "F1-Score (%)"
+        ],
+        vmin=0,
+        vmax=100
+    )
+    .set_properties(**{
+        "text-align": "center"
+    })
+    .hide(axis="index")
+)
+
+print(f"\n🏆 Eğitim verisinde seçilen model: {en_iyi_model}")
+
+print(
+    f"Çapraz doğrulama başarısı: "
+    f"%{cv_sonuclari[en_iyi_indeks, 1]:.2f}"
+)
+
+# ============================================================
+# 6. GÖRSEL ÇIKTI 2 - MODEL DOĞRULUK GRAFİĞİ
+# ============================================================
+
+fig, ax = plt.subplots(figsize=(16, 9))
+
+x = np.arange(len(model_isimleri))
+
+genislik = 0.36
+
+b1 = ax.barh(
+    x - genislik / 2,
+    df["CV (%)"],
+    genislik,
+    color="#64748B",
+    label="Eğitim — 5 Katlı Doğrulama"
+)
+
+b2 = ax.barh(
+    x + genislik / 2,
+    df["Accuracy (%)"],
+    genislik,
+    color="#2563EB",
+    label="Test Doğruluğu"
+)
+
+ax.bar_label(
+    b1,
+    fmt="%.2f%%",
+    padding=4,
+    fontsize=10
+)
+
+ax.bar_label(
+    b2,
+    fmt="%.2f%%",
+    padding=4,
+    fontsize=10
+)
+
+ax.set_yticks(x)
+
+ax.set_yticklabels(
+    model_isimleri,
+    fontsize=12
+)
+
+ax.get_yticklabels()[en_iyi_indeks].set_color(
+    "#15803D"
+)
+
+ax.get_yticklabels()[en_iyi_indeks].set_fontweight(
+    "bold"
+)
+
+ax.set_xlim(0, 112)
+
+ax.invert_yaxis()
+
+ax.set_xlabel("Doğruluk (%)")
+
+ax.set_title(
+    "Dokuz Modelin Doğruluk Karşılaştırması",
+    fontsize=19,
+    fontweight="bold"
+)
+
+ax.legend(loc="lower right")
+
+ax.grid(axis="x", alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 7. GÖRSEL ÇIKTI 3 - 9 KARIŞIKLIK MATRİSİ
+# ============================================================
+
+fig, axes = plt.subplots(
+    3, 3,
+    figsize=(21, 19)
+)
+
+fig.suptitle(
+    "Tüm Modellerin Karışıklık Matrisleri",
+    fontsize=23,
+    fontweight="bold",
+    y=1.01
+)
+
+haritalar = [
+    "Blues", "Blues", "Blues",
+    "Oranges", "Oranges", "Oranges",
+    "Purples", "Purples", "Greens"
+]
+
+maksimum = max(
+    np.bincount(gercek, minlength=5)
+)
+
+for i, tahmin in enumerate(model_tahminleri):
+
+    ax = axes.flat[i]
+
+    cm = confusion_matrix(
+        gercek,
+        tahmin,
+        labels=range(5)
+    )
+
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt="d",
+        cmap=haritalar[i],
+        xticklabels=siniflar,
+        yticklabels=siniflar,
+        linewidths=1,
+        linecolor="white",
+        square=True,
+        vmin=0,
+        vmax=maksimum,
+        annot_kws={"size": 13},
+        ax=ax
+    )
+
+    basari = accuracy_score(
+        gercek,
+        tahmin
+    ) * 100
+
+    ax.set_title(
+        f"{model_isimleri[i]}\n"
+        f"Doğruluk: %{basari:.2f}",
+        fontsize=14,
+        fontweight="bold"
+    )
+
+    ax.set_xlabel("Tahmin edilen sınıf")
+    ax.set_ylabel("Gerçek sınıf")
+
+    ax.tick_params(axis="x", rotation=35)
+    ax.tick_params(axis="y", rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 8. GÖRSEL ÇIKTI 4 - PRECISION RECALL F1
+# ============================================================
+
+metrikler = df.set_index("Model")[
+    [
+        "Accuracy (%)",
+        "Precision (%)",
+        "Recall (%)",
+        "F1-Score (%)"
+    ]
+]
+
+plt.figure(figsize=(13, 8))
+
+sns.heatmap(
+    metrikler,
+    annot=True,
+    fmt=".2f",
+    cmap="YlGnBu",
+    linewidths=1,
+    linecolor="white",
+    vmin=0,
+    vmax=100,
+    annot_kws={"size": 12},
+    cbar_kws={"label": "Başarı (%)"}
+)
+
+plt.title(
+    "Modellerin Performans Metrikleri",
+    fontsize=18,
+    fontweight="bold",
+    pad=15
+)
+
+plt.xlabel("Performans metriği")
+plt.ylabel("Model")
+
+plt.yticks(rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 9. GÖRSEL ÇIKTI 5 - SINIF BAZINDA BAŞARI
+# ============================================================
+
+sinif_sonuclari = []
+
+for tahmin in model_tahminleri:
+
+    oranlar = []
+
+    for etiket in range(5):
+
+        maske = gercek == etiket
+
+        oran = np.mean(
+            tahmin[maske] == gercek[maske]
+        ) * 100
+
+        oranlar.append(oran)
+
+    sinif_sonuclari.append(oranlar)
+
+sinif_df = pd.DataFrame(
+    sinif_sonuclari,
+    columns=siniflar,
+    index=model_isimleri
+)
+
+plt.figure(figsize=(15, 9))
+
+sns.heatmap(
+    sinif_df,
+    annot=True,
+    fmt=".2f",
+    cmap="RdYlGn",
+    vmin=0,
+    vmax=100,
+    linewidths=1,
+    linecolor="white",
+    annot_kws={"size": 12},
+    cbar_kws={
+        "label": "Doğru tanıma oranı (%)"
+    }
+)
+
+plt.title(
+    "Sınıf Bazında Model Başarıları",
+    fontsize=18,
+    fontweight="bold",
+    pad=15
+)
+
+plt.xlabel("Sınıflar")
+plt.ylabel("Modeller")
+
+plt.yticks(rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 10. GÖRSEL ÇIKTI 6 - ÖZNİTELİK KARŞILAŞTIRMA TABLOSU
+# ============================================================
+
+print("\n" + "=" * 75)
+print("ÖZNİTELİK GRUPLARININ KARŞILAŞTIRILMASI")
+print("=" * 75)
+
+print(f"Seçilen model: {en_iyi_model}\n")
+
+ozellik_df = pd.DataFrame({
+
+    "Öznitelik": ozellik_isimleri,
+
+    "Boyut": ozellik_sonuclari[:, 1].astype(int),
+
+    "Doğru": ozellik_sonuclari[:, 2].astype(int),
+
+    "Yanlış": ozellik_sonuclari[:, 3].astype(int),
+
+    "Doğruluk (%)": ozellik_sonuclari[:, 4]
+
+})
+
+display(
+    ozellik_df.style
+    .format({
+        "Doğruluk (%)": "{:.2f}"
+    })
+    .background_gradient(
+        cmap="Greens",
+        subset=["Doğruluk (%)"],
+        vmin=0,
+        vmax=100
+    )
+    .set_properties(**{
+        "text-align": "center"
+    })
+    .hide(axis="index")
+)
+
+# ============================================================
+# 11. GÖRSEL ÇIKTI 7 - ÖZNİTELİK BAŞARI GRAFİKLERİ
+# ============================================================
+
+fig, axes = plt.subplots(
+    1, 2,
+    figsize=(18, 6)
+)
+
+fig.suptitle(
+    f"Öznitelik Karşılaştırması — {en_iyi_model}",
+    fontsize=19,
+    fontweight="bold"
+)
+
+# Doğruluk grafiği
+b1 = axes[0].bar(
+    ozellik_isimleri,
+    ozellik_sonuclari[:, 4],
+    color=renkler,
+    width=0.65
+)
+
+axes[0].bar_label(
+    b1,
+    fmt="%.2f%%",
+    padding=5,
+    fontsize=12,
+    fontweight="bold"
+)
+
+axes[0].set_ylim(0, 110)
+
+axes[0].set_ylabel("Doğruluk (%)")
+
+axes[0].set_title(
+    "Özniteliklerin Sınıflandırma Başarısı",
+    fontsize=14,
+    fontweight="bold"
+)
+
+axes[0].grid(axis="y", alpha=0.25)
+
+# Boyut grafiği
+b2 = axes[1].bar(
+    ozellik_isimleri,
+    ozellik_boyutlari,
+    color=renkler,
+    width=0.65
+)
+
+axes[1].bar_label(
+    b2,
+    padding=5,
+    fontsize=12,
+    fontweight="bold"
+)
+
+axes[1].set_ylim(0, 10000)
+
+axes[1].set_ylabel("Öznitelik sayısı")
+
+axes[1].set_title(
+    "Öznitelik Vektörlerinin Boyutları",
+    fontsize=14,
+    fontweight="bold"
+)
+
+axes[1].grid(axis="y", alpha=0.25)
+
+plt.tight_layout(rect=[0, 0, 1, 0.92])
+plt.show()
+
+# ============================================================
+# 12. GÖRSEL ÇIKTI 8 - ÖZNİTELİK KARIŞIKLIK MATRİSLERİ
+# ============================================================
+
+fig, axes = plt.subplots(
+    2, 2,
+    figsize=(15, 13)
+)
+
+fig.suptitle(
+    f"{en_iyi_model} — Öznitelik Gruplarının Karışıklık Matrisleri",
+    fontsize=19,
+    fontweight="bold"
+)
+
+cmap_listesi = [
+    "Blues",
+    "Greens",
+    "Oranges",
+    "Purples"
+]
+
+for i in range(4):
+
+    tahmin = ozellik_tahminleri[:, i+1]
+
+    cm = confusion_matrix(
+        gercek,
+        tahmin,
+        labels=range(5)
+    )
+
+    ax = axes.flat[i]
+
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt="d",
+        cmap=cmap_listesi[i],
+        xticklabels=siniflar,
+        yticklabels=siniflar,
+        square=True,
+        linewidths=1,
+        linecolor="white",
+        vmin=0,
+        vmax=maksimum,
+        annot_kws={"size": 14},
+        ax=ax
+    )
+
+    ax.set_title(
+        f"{ozellik_isimleri[i]}\n"
+        f"Doğruluk: %{ozellik_sonuclari[i, 4]:.2f}",
+        fontsize=14,
+        fontweight="bold"
+    )
+
+    ax.set_xlabel("Tahmin edilen sınıf")
+
+    ax.set_ylabel("Gerçek sınıf")
+
+    ax.tick_params(axis="x", rotation=35)
+
+    ax.tick_params(axis="y", rotation=0)
+
+plt.tight_layout(rect=[0, 0, 1, 0.95])
+plt.show()
+
+# ============================================================
+# 13. GÖRSEL ÇIKTI 9 - RESİMLER ÜZERİNDE KARŞILAŞTIRMA
+# ============================================================
+
+rng = np.random.default_rng(42)
+
+ornekler = []
+
+for etiket in range(5):
+
+    indeksler = np.where(
+        gercek == etiket
+    )[0]
+
+    ornekler.append(
+        int(rng.choice(indeksler))
+    )
+
+fig, axes = plt.subplots(
+    5, 5,
+    figsize=(21, 18)
+)
+
+fig.suptitle(
+    f"{en_iyi_model} — Öznitelik Gruplarına Göre Tahminler\n"
+    "Mavi: Gerçek sınıf   |   Yeşil: Doğru   |   Kırmızı: Yanlış",
+    fontsize=19,
+    fontweight="bold",
+    y=1.01
+)
+
+for i, indeks in enumerate(ornekler):
+
+    resim = resim_oku(
+        test_resimleri[indeks]
+    )
+
+    etiket = gercek[indeks]
+
+    axes[i, 0].imshow(resim)
+
+    axes[i, 0].set_title(
+        f"Gerçek Sınıf\n{siniflar[etiket]}",
+        color="#2563EB",
+        fontsize=13,
+        fontweight="bold"
+    )
+
+    axes[i, 0].set_xticks([])
+    axes[i, 0].set_yticks([])
+
+    for cerceve in axes[i, 0].spines.values():
+
+        cerceve.set_color("#2563EB")
+        cerceve.set_linewidth(3)
+
+    for j in range(4):
+
+        tahmin = ozellik_tahminleri[
+            indeks,
+            j+1
+        ]
+
+        renk = (
+            "#15803D"
+            if tahmin == etiket
+            else "#DC2626"
+        )
+
+        ax = axes[i, j+1]
+
+        ax.imshow(resim)
+
+        ax.set_title(
+            f"{ozellik_isimleri[j]}\n"
+            f"Tahmin: {siniflar[tahmin]}",
+            fontsize=12,
+            fontweight="bold",
+            color=renk
+        )
+
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        for cerceve in ax.spines.values():
+
+            cerceve.set_color(renk)
+            cerceve.set_linewidth(3)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 14. YANLIŞ SINIFLANDIRILAN RESİMLER
+# ============================================================
+
+son_tahmin = ozellik_tahminleri[:, 4]
+
+yanlis_indeksler = np.where(
+    gercek != son_tahmin
+)[0]
+
+print("\n" + "=" * 75)
+print("YANLIŞ SINIFLANDIRILAN RESİMLER VE HATA ANALİZİ")
+print("=" * 75)
+
+print(f"Model: {en_iyi_model}")
+print(f"Toplam test resmi: {len(gercek)}")
+print(f"Yanlış tahmin sayısı: {len(yanlis_indeksler)}")
+
+# En fazla 10 hatalı örnek göster
+adet = min(10, len(yanlis_indeksler))
+
+if adet > 0:
+
+    secilen_hatalar = rng.choice(
+        yanlis_indeksler,
+        size=adet,
+        replace=False
+    )
+
+    satir_sayisi = int(np.ceil(adet / 5))
+
+    fig, axes = plt.subplots(
+        satir_sayisi,
+        5,
+        figsize=(21, 4.8 * satir_sayisi),
+        squeeze=False
+    )
+
+    fig.suptitle(
+        "Yanlış Sınıflandırılan Test Resimleri",
+        fontsize=20,
+        fontweight="bold"
+    )
+
+    for ax in axes.flat:
+
+        ax.axis("off")
+
+    for sira, indeks in enumerate(secilen_hatalar):
+
+        resim = resim_oku(
+            test_resimleri[indeks]
+        )
+
+        ax = axes.flat[sira]
+
+        ax.imshow(resim)
+
+        ax.set_title(
+            f"Örnek {sira+1}\n"
+            f"Gerçek: {siniflar[gercek[indeks]]}\n"
+            f"Tahmin: {siniflar[son_tahmin[indeks]]}",
+            fontsize=12,
+            fontweight="bold",
+            color="#DC2626"
+        )
+
+        ax.axis("off")
+
+    plt.tight_layout(rect=[0, 0, 1, 0.93])
+    plt.show()
+
+    # ========================================================
+    # 15. ÖLÇÜMLERE DAYALI OLASI HATA NEDENLERİ
+    # ========================================================
+
+    hata_listesi = []
+
+    aciklamalar = [
+
+        "Renk dağılımı tahmin edilen sınıfa daha yakın. "
+        "Benzer nesne veya arka plan renkleri etkili olabilir.",
+
+        "LBP doku dağılımı tahmin edilen sınıfa daha yakın. "
+        "Benzer yüzey dokuları etkili olabilir.",
+
+        "HoG dağılımı tahmin edilen sınıfa daha yakın. "
+        "Benzer kenar yönleri veya şekiller etkili olabilir."
+    ]
+
+    for sira, indeks in enumerate(secilen_hatalar):
+
+        mesafeler = hata_mesafeleri[indeks, 1:]
+
+        gercek_mesafe = mesafeler[0::2]
+
+        tahmin_mesafe = mesafeler[1::2]
+
+        # Pozitif fark yanlış sınıfın daha yakın olduğunu gösterir
+        fark = gercek_mesafe - tahmin_mesafe
+
+        baskin = int(np.argmax(fark))
+
+        if fark[baskin] > 0:
+
+            neden = aciklamalar[baskin]
+
+        else:
+
+            neden = (
+                "Tekil özniteliklerin en yakın örnekleri "
+                "hatayı açıklamıyor. Birleşik karar sınırı, "
+                "nesne ölçeği ve arka plan etkisi incelenmeli."
+            )
+
+        hata_listesi.append({
+
+            "Örnek": sira + 1,
+
+            "Dosya": os.path.basename(
+                test_resimleri[indeks]
+            ),
+
+            "Gerçek Sınıf": siniflar[
+                gercek[indeks]
+            ],
+
+            "Tahmin": siniflar[
+                son_tahmin[indeks]
+            ],
+
+            "Olası Hata Nedeni": neden
+        })
+
+    hata_df = pd.DataFrame(hata_listesi)
+
+    print("\nOLASI HATA NEDENLERİ\n")
+
+    display(
+        hata_df.style
+        .set_properties(
+            subset=["Olası Hata Nedeni"],
+            **{
+                "text-align": "left",
+                "white-space": "normal",
+                "max-width": "450px"
+            }
+        )
+        .hide(axis="index")
+    )
+
+    # ========================================================
+    # 16. İLK 5 HATALI RESMİN DETAYLI İNCELENMESİ
+    # ========================================================
+
+    detay_adet = min(5, adet)
+
+    fig, axes = plt.subplots(
+        detay_adet,
+        3,
+        figsize=(18, 4.5 * detay_adet),
+        squeeze=False
+    )
+
+    fig.suptitle(
+        "Yanlış Sınıflandırmaların Öznitelik Analizi",
+        fontsize=20,
+        fontweight="bold",
+        y=1.01
+    )
+
+    for sira, indeks in enumerate(
+        secilen_hatalar[:detay_adet]
+    ):
+
+        resim = resim_oku(
+            test_resimleri[indeks]
+        )
+
+        gercek_isim = siniflar[
+            gercek[indeks]
+        ]
+
+        tahmin_isim = siniflar[
+            son_tahmin[indeks]
+        ]
+
+        # Orijinal görüntü
+        axes[sira, 0].imshow(resim)
+
+        axes[sira, 0].set_title(
+            f"Örnek {sira+1}\n"
+            f"Gerçek: {gercek_isim}\n"
+            f"Tahmin: {tahmin_isim}",
+            fontsize=12,
+            fontweight="bold",
+            color="#DC2626"
+        )
+
+        axes[sira, 0].axis("off")
+
+        # Modelin kullandığı boyutlandırılmış görüntü
+        roi = cv2.resize(
+            resim,
+            (128, 128)
+        )
+
+        axes[sira, 1].imshow(roi)
+
+        axes[sira, 1].set_title(
+            "128×128 ROI",
+            fontsize=12,
+            fontweight="bold"
+        )
+
+        axes[sira, 1].axis("off")
+
+        # Öznitelik uzaklıkları
+        mesafeler = hata_mesafeleri[
+            indeks, 1:
+        ]
+
+        gercek_mesafe = mesafeler[0::2]
+
+        tahmin_mesafe = mesafeler[1::2]
+
+        x = np.arange(3)
+
+        ax = axes[sira, 2]
+
+        b1 = ax.bar(
+            x - 0.18,
+            gercek_mesafe,
+            0.36,
+            label=gercek_isim,
+            color="#16A34A"
+        )
+
+        b2 = ax.bar(
+            x + 0.18,
+            tahmin_mesafe,
+            0.36,
+            label=tahmin_isim,
+            color="#DC2626"
+        )
+
+        ax.set_xticks(x)
+
+        ax.set_xticklabels(
+            ["Renk", "LBP", "HoG"]
+        )
+
+        ax.set_ylabel("Öklid mesafesi")
+
+        ax.set_title(
+            "En yakın eğitim örneğine uzaklık",
+            fontsize=12,
+            fontweight="bold"
+        )
+
+        ax.legend(fontsize=9)
+
+        ax.grid(axis="y", alpha=0.2)
+
+    plt.tight_layout()
+    plt.show()
+
+    if adet < 5:
+
+        print(
+            "Seçilen modelde 5'ten az yanlış tahmin bulundu. "
+            "Mevcut hataların tamamı gösterildi."
+        )
+
+else:
+
+    print("Seçilen model tüm test resimlerini doğru sınıflandırdı.")
+
+# ============================================================
+# 17. EN ÇOK KARIŞTIRILAN SINIFLAR
+# ============================================================
+
+cm_final = confusion_matrix(
+    gercek,
+    son_tahmin,
+    labels=range(5)
+)
+
+hata_matrisi = cm_final.copy()
+
+np.fill_diagonal(
+    hata_matrisi,
+    0
+)
+
+plt.figure(figsize=(10, 7))
+
+sns.heatmap(
+    hata_matrisi,
+    annot=True,
+    fmt="d",
+    cmap="Reds",
+    xticklabels=siniflar,
+    yticklabels=siniflar,
+    linewidths=1,
+    linecolor="white",
+    square=True,
+    annot_kws={"size": 15}
+)
+
+plt.title(
+    "Yalnızca Yanlış Sınıflandırmalar",
+    fontsize=17,
+    fontweight="bold",
+    pad=15
+)
+
+plt.xlabel("Tahmin edilen sınıf")
+plt.ylabel("Gerçek sınıf")
+
+plt.xticks(rotation=30)
+plt.yticks(rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 18. OTOMATİK SONUÇ VE DEĞERLENDİRME
+# ============================================================
+
+en_yuksek_ozellik = int(
+    np.argmax(ozellik_sonuclari[:, 4])
+)
+
+print("\n" + "=" * 75)
+print("HAFTA 14 — GENEL SONUÇ VE DEĞERLENDİRME")
+print("=" * 75)
+
+print(f"\nTest resmi sayısı: {len(gercek)}")
+
+print("\nMODEL SEÇİMİ")
+print("-" * 55)
+
+print(
+    f"Seçilen model: {en_iyi_model}"
+)
+
+print(
+    f"5-Fold CV başarısı: "
+    f"%{cv_sonuclari[en_iyi_indeks, 1]:.2f}"
+)
+
+print(
+    f"Birleşik özniteliklerle test başarısı: "
+    f"%{ozellik_sonuclari[3, 4]:.2f}"
+)
+
+print("\nÖZNİTELİK KARŞILAŞTIRMASI")
+print("-" * 55)
+
+for i, isim in enumerate(ozellik_isimleri):
+
+    print(
+        f"{isim:<22} : "
+        f"%{ozellik_sonuclari[i, 4]:.2f}"
+    )
+
+print(
+    "\nTestte gözlenen en yüksek öznitelik başarısı: "
+    f"{ozellik_isimleri[en_yuksek_ozellik]}"
+)
+
+print("\nSINIF BAZINDA BAŞARI")
+print("-" * 55)
+
+for i, sinif in enumerate(siniflar):
+
+    maske = gercek == i
+
+    oran = np.mean(
+        son_tahmin[maske] == gercek[maske]
+    ) * 100
+
+    print(
+        f"{sinif:<20} : %{oran:.2f}"
+    )
+
+if hata_matrisi.max() > 0:
+
+    i, j = np.unravel_index(
+        np.argmax(hata_matrisi),
+        hata_matrisi.shape
+    )
+
+    print("\nEN ÇOK KARIŞTIRILAN SINIFLAR")
+    print("-" * 55)
+
+    print(f"Gerçek sınıf: {siniflar[i]}")
+
+    print(f"Tahmin edilen sınıf: {siniflar[j]}")
+
+    print(
+        f"Karıştırılma sayısı: {hata_matrisi[i, j]}"
+    )
+
+print("\n" + "=" * 75)
+
+print("✅ 9 model karşılaştırıldı.")
+print("✅ Karışıklık matrisleri oluşturuldu.")
+print("✅ Çapraz doğrulama ile model seçildi.")
+print("✅ 4 farklı öznitelik grubu karşılaştırıldı.")
+print("✅ Doğruluk ve F1-score değerleri hesaplandı.")
+print("✅ Yanlış sınıflandırmalar incelendi.")
+print("✅ Görsel analizler tamamlandı.")
+
+print("\n🎉 HAFTA 14 — GÖREV 5 TAMAMLANDI.")
+
+print("=" * 75)
+
+# ============================================================
+# 19. RAPOR İÇİN OTOMATİK SONUÇ METNİ
+# ============================================================
+
+print("\nRAPOR İÇİN SONUÇ METNİ\n")
+
+print(
+    f"Caltech-101 veri kümesinden seçilen beş sınıf üzerinde "
+    f"gerçekleştirilen deneylerde dokuz farklı sınıflandırma "
+    f"yapılandırması karşılaştırılmıştır. "
+    f"Eğitim kümesinde gerçekleştirilen beş katlı çapraz "
+    f"doğrulama sonucunda %{cv_sonuclari[en_iyi_indeks, 1]:.2f} "
+    f"doğruluk oranıyla {en_iyi_model} seçilmiştir. "
+    f"Bu model renk histogramı, LBP, HoG ve birleşik "
+    f"öznitelikler kullanılarak ayrı ayrı yeniden eğitilmiştir. "
+    f"Yalnız renk histogramıyla %{ozellik_sonuclari[0, 4]:.2f}, "
+    f"yalnız LBP ile %{ozellik_sonuclari[1, 4]:.2f}, "
+    f"yalnız HoG ile %{ozellik_sonuclari[2, 4]:.2f} "
+    f"ve tüm özniteliklerin birleştirilmesiyle "
+    f"%{ozellik_sonuclari[3, 4]:.2f} test doğruluğu "
+    f"elde edilmiştir. Birleşik öznitelikler kullanıldığında "
+    f"{len(gercek)} test resminin {len(yanlis_indeksler)} "
+    f"tanesi yanlış sınıflandırılmıştır."
+)
