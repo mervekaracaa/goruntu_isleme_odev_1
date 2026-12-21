@@ -1,0 +1,1570 @@
+# ============================================================
+# HAFTA 14 - GÖREV 4
+# SVM LINEAR + SVM RBF + RANDOM FOREST
+# TRAINAUTO + MODEL KAYDETME + MODEL YÜKLEME
+# GÖRSELLEŞTİRME
+# ============================================================
+
+import os
+import subprocess
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import cv2
+
+from IPython.display import display
+from sklearn.metrics import confusion_matrix
+
+os.chdir("/content")
+
+# ============================================================
+# 1. VERİ KÜMESİ DOSYA YOLLARI
+# ============================================================
+
+dosya_yolu = "/content/101_ObjectCategories.tar.gz"
+veri_yolu = "/content/101_ObjectCategories"
+
+train_yolu = "/content/train.txt"
+test_yolu = "/content/test.txt"
+
+egitim_yolu = "/content/egitim.yml"
+test_matris_yolu = "/content/test.yml"
+
+model_yolu = "/content/modeller"
+
+os.makedirs(model_yolu, exist_ok=True)
+
+siniflar = [
+    "airplanes",
+    "Motorbikes",
+    "watch",
+    "bonsai",
+    "butterfly"
+]
+
+model_isimleri = [
+    "SVM Linear",
+    "SVM RBF",
+    "Random Forest"
+]
+
+renkler = [
+    "#2563EB",
+    "#F97316",
+    "#16A34A"
+]
+
+# Dosya kontrolü
+for yol in [
+    veri_yolu,
+    train_yolu,
+    test_yolu,
+    egitim_yolu,
+    test_matris_yolu
+]:
+
+    if not os.path.exists(yol):
+
+        raise FileNotFoundError(
+            f"{yol} bulunamadı. Önce Görev 1 ve 2'yi çalıştırınız."
+        )
+
+print("✅ Veri kümesi bulundu.")
+print("✅ Öznitelik matrisleri bulundu.")
+print("✅ Model klasörü oluşturuldu.")
+
+# ============================================================
+# 2. OPENCV C++ KONTROLÜ
+# ============================================================
+
+if subprocess.run(
+    ["pkg-config", "--exists", "opencv4"]
+).returncode != 0:
+
+    print("OpenCV C++ kuruluyor...", flush=True)
+
+    subprocess.run(
+        ["apt-get", "update", "-qq"],
+        check=True
+    )
+
+    subprocess.run(
+        ["apt-get", "install", "-y", "-qq", "libopencv-dev"],
+        check=True
+    )
+
+# ============================================================
+# 3. C++ KODU
+# ============================================================
+
+cpp_kodu = r'''
+
+#include <opencv2/core.hpp>
+#include <opencv2/ml.hpp>
+
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <string>
+#include <iomanip>
+#include <chrono>
+#include <cmath>
+
+using namespace std;
+using namespace cv;
+using namespace cv::ml;
+using namespace chrono;
+
+// ============================================================
+// 1. DOĞRULUK HESAPLAMA
+// ============================================================
+
+double dogruluk(
+    const Mat& gercek,
+    const Mat& tahmin
+) {
+
+    int dogru = 0;
+
+    for(int i = 0; i < gercek.rows; i++) {
+
+        if(gercek.at<int>(i, 0) ==
+           tahmin.at<int>(i, 0)) {
+
+            dogru++;
+        }
+    }
+
+    return 100.0 * dogru / gercek.rows;
+}
+
+// ============================================================
+// 2. SVM MODELİ EĞİTİMİ
+// ============================================================
+
+Ptr<SVM> svmEgit(
+    const Mat& X_train,
+    const Mat& Y_train,
+    int cekirdek
+) {
+
+    Ptr<SVM> svm = SVM::create();
+
+    // Sınıflandırma tipi
+    svm->setType(SVM::C_SVC);
+
+    // Linear veya RBF
+    svm->setKernel(cekirdek);
+
+    // Durdurma kriteri
+    svm->setTermCriteria(
+        TermCriteria(
+            TermCriteria::MAX_ITER + TermCriteria::EPS,
+            10000,
+            1e-6
+        )
+    );
+
+    // Eğitim verilerini hazırla
+    Ptr<TrainData> veri = TrainData::create(
+        X_train,
+        ROW_SAMPLE,
+        Y_train
+    );
+
+    // C parametresi arama aralığı
+    ParamGrid C_grid(
+        0.1,
+        101.0,
+        10.0
+    );
+
+    // Gamma parametresi arama aralığı
+    ParamGrid gamma_grid(
+        0.01,
+        10.1,
+        10.0
+    );
+
+    // Linear çekirdekte gamma aranmaz
+    if(cekirdek == SVM::LINEAR) {
+
+        gamma_grid = ParamGrid(0, 0, 0);
+    }
+
+    // 5 katlı çapraz doğrulama
+    int kFold = 5;
+
+    bool basarili = svm->trainAuto(
+        veri,
+        kFold,
+        C_grid,
+        gamma_grid,
+        SVM::getDefaultGrid(SVM::P),
+        SVM::getDefaultGrid(SVM::NU),
+        SVM::getDefaultGrid(SVM::COEF),
+        SVM::getDefaultGrid(SVM::DEGREE),
+        false
+    );
+
+    if(!basarili) {
+
+        cerr << "SVM egitimi basarisiz!" << endl;
+
+        exit(1);
+    }
+
+    return svm;
+}
+
+// ============================================================
+// 3. RANDOM FOREST EĞİTİMİ
+// ============================================================
+
+Ptr<RTrees> randomForestEgit(
+    const Mat& X_train,
+    const Mat& Y_train
+) {
+
+    Ptr<RTrees> rf = RTrees::create();
+
+    // Maksimum ağaç derinliği
+    rf->setMaxDepth(20);
+
+    // Bir düğümde gereken minimum örnek sayısı
+    rf->setMinSampleCount(2);
+
+    // Sınıf sayısı
+    rf->setMaxCategories(5);
+
+    rf->setRegressionAccuracy(0);
+
+    rf->setUseSurrogates(false);
+
+    // Değişken önem hesabını kapat
+    rf->setCalculateVarImportance(false);
+
+    // Otomatik aktif öznitelik sayısı
+    rf->setActiveVarCount(0);
+
+    // 100 karar ağacı
+    rf->setTermCriteria(
+        TermCriteria(
+            TermCriteria::MAX_ITER,
+            100,
+            0
+        )
+    );
+
+    bool basarili = rf->train(
+        X_train,
+        ROW_SAMPLE,
+        Y_train
+    );
+
+    if(!basarili) {
+
+        cerr << "Random Forest egitimi basarisiz!" << endl;
+
+        exit(1);
+    }
+
+    return rf;
+}
+
+// ============================================================
+// 4. MODEL TEST FONKSİYONU
+// ============================================================
+
+Mat modelTest(
+    const Ptr<StatModel>& model,
+    const Mat& X_test,
+    double& sure
+) {
+
+    Mat tahminFloat;
+    Mat tahmin;
+
+    auto baslangic = steady_clock::now();
+
+    model->predict(
+        X_test,
+        tahminFloat
+    );
+
+    auto bitis = steady_clock::now();
+
+    sure = duration<double, milli>(
+        bitis - baslangic
+    ).count();
+
+    tahminFloat.convertTo(
+        tahmin,
+        CV_32S
+    );
+
+    return tahmin;
+}
+
+// ============================================================
+// 5. ANA PROGRAM
+// ============================================================
+
+int main() {
+
+    // Sabit rastgelelik tohumu
+    setRNGSeed(42);
+
+    string veriYolu =
+        "/content/101_ObjectCategories/";
+
+    string modelYolu =
+        "/content/modeller/";
+
+    Mat X_train, Y_train;
+    Mat X_test, Y_test;
+
+    // ========================================================
+    // EĞİTİM VERİLERİNİ OKU
+    // ========================================================
+
+    FileStorage egitim(
+        "/content/egitim.yml",
+        FileStorage::READ
+    );
+
+    if(!egitim.isOpened()) {
+
+        cerr << "Egitim dosyasi acilamadi!" << endl;
+
+        return 1;
+    }
+
+    egitim["X_train"] >> X_train;
+    egitim["Y_train"] >> Y_train;
+
+    egitim.release();
+
+    CV_Assert(!X_train.empty());
+    CV_Assert(X_train.type() == CV_32F);
+    CV_Assert(Y_train.type() == CV_32S);
+    CV_Assert(X_train.rows == Y_train.rows);
+    CV_Assert(checkRange(X_train));
+    CV_Assert(checkRange(Y_train, true, nullptr, 0, 5));
+
+    cout << fixed << setprecision(6);
+
+    cout << "========================================================\n";
+    cout << "         GOREV 4 - MAKINE OGRENMESI MODELLERI\n";
+    cout << "========================================================\n";
+
+    cout << "OpenCV Surumu       : " << CV_VERSION << endl;
+
+    cout << "Veri yolu           : " << veriYolu << endl;
+
+    cout << "Egitim resim sayisi : " << X_train.rows << endl;
+
+    cout << "Oznitelik sayisi    : " << X_train.cols << endl;
+
+    cout << "Sinif sayisi        : 5" << endl;
+
+    cout << "Cross Validation    : 5-Fold" << endl;
+
+    // Eğitim süreleri
+    vector<double> egitimSureleri;
+
+    // ========================================================
+    // MODEL 1 - LINEAR SVM
+    // ========================================================
+
+    cout << "\n========================================================\n";
+    cout << "                1. SVM LINEAR\n";
+    cout << "========================================================\n";
+
+    cout << "trainAuto ile egitim baslatildi..." << endl;
+
+    setRNGSeed(42);
+
+    auto baslangic1 = steady_clock::now();
+
+    Ptr<SVM> linear = svmEgit(
+        X_train,
+        Y_train,
+        SVM::LINEAR
+    );
+
+    auto bitis1 = steady_clock::now();
+
+    double linearSure = duration<double>(
+        bitis1 - baslangic1
+    ).count();
+
+    egitimSureleri.push_back(linearSure);
+
+    double linearC = linear->getC();
+
+    cout << "Secilen C          : "
+         << linearC << endl;
+
+    cout << "Egitim suresi      : "
+         << linearSure << " saniye" << endl;
+
+    // Modeli kaydet
+    linear->save(
+        modelYolu + "svm_linear.xml"
+    );
+
+    cout << "svm_linear.xml kaydedildi." << endl;
+
+    // ========================================================
+    // MODEL 2 - RBF SVM
+    // ========================================================
+
+    cout << "\n========================================================\n";
+    cout << "                  2. SVM RBF\n";
+    cout << "========================================================\n";
+
+    cout << "trainAuto ile egitim baslatildi..." << endl;
+
+    setRNGSeed(42);
+
+    auto baslangic2 = steady_clock::now();
+
+    Ptr<SVM> rbf = svmEgit(
+        X_train,
+        Y_train,
+        SVM::RBF
+    );
+
+    auto bitis2 = steady_clock::now();
+
+    double rbfSure = duration<double>(
+        bitis2 - baslangic2
+    ).count();
+
+    egitimSureleri.push_back(rbfSure);
+
+    double rbfC = rbf->getC();
+
+    double rbfGamma = rbf->getGamma();
+
+    cout << "Secilen C          : "
+         << rbfC << endl;
+
+    cout << "Secilen Gamma      : "
+         << rbfGamma << endl;
+
+    cout << "Egitim suresi      : "
+         << rbfSure << " saniye" << endl;
+
+    rbf->save(
+        modelYolu + "svm_rbf.xml"
+    );
+
+    cout << "svm_rbf.xml kaydedildi." << endl;
+
+    // ========================================================
+    // MODEL 3 - RANDOM FOREST
+    // ========================================================
+
+    cout << "\n========================================================\n";
+    cout << "               3. RANDOM FOREST\n";
+    cout << "========================================================\n";
+
+    cout << "Random Forest egitiliyor..." << endl;
+
+    setRNGSeed(42);
+
+    auto baslangic3 = steady_clock::now();
+
+    Ptr<RTrees> rf = randomForestEgit(
+        X_train,
+        Y_train
+    );
+
+    auto bitis3 = steady_clock::now();
+
+    double rfSure = duration<double>(
+        bitis3 - baslangic3
+    ).count();
+
+    egitimSureleri.push_back(rfSure);
+
+    cout << "Agac sayisi        : "
+         << rf->getRoots().size() << endl;
+
+    cout << "Maksimum derinlik  : "
+         << rf->getMaxDepth() << endl;
+
+    cout << "Egitim suresi      : "
+         << rfSure << " saniye" << endl;
+
+    rf->save(
+        modelYolu + "random_forest.xml"
+    );
+
+    cout << "random_forest.xml kaydedildi." << endl;
+
+    // ========================================================
+    // PARAMETRELERİ KAYDET
+    // ========================================================
+
+    ofstream parametre(
+        "/content/model_parametreleri.txt"
+    );
+
+    CV_Assert(parametre.is_open());
+
+    parametre << setprecision(12)
+              << linearC << " "
+              << rbfC << " "
+              << rbfGamma << " "
+              << rf->getRoots().size() << " "
+              << rf->getMaxDepth() << endl;
+
+    parametre.close();
+
+    // ========================================================
+    // BELLEKTEKİ MODELLERİ SERBEST BIRAK
+    // ========================================================
+
+    linear.release();
+    rbf.release();
+    rf.release();
+
+    cout << "\nEgitilen modeller bellekten temizlendi." << endl;
+
+    // ========================================================
+    // MODELLERİ DOSYADAN YENİDEN YÜKLE
+    // ========================================================
+
+    cout << "\n========================================================\n";
+    cout << "          MODELLER DOSYADAN YUKLENIYOR\n";
+    cout << "========================================================\n";
+
+    Ptr<SVM> linearYuklenen =
+        Algorithm::load<SVM>(
+            modelYolu + "svm_linear.xml"
+        );
+
+    Ptr<SVM> rbfYuklenen =
+        Algorithm::load<SVM>(
+            modelYolu + "svm_rbf.xml"
+        );
+
+    Ptr<RTrees> rfYuklenen =
+        Algorithm::load<RTrees>(
+            modelYolu + "random_forest.xml"
+        );
+
+    CV_Assert(
+        !linearYuklenen.empty() &&
+        linearYuklenen->isTrained()
+    );
+
+    CV_Assert(
+        !rbfYuklenen.empty() &&
+        rbfYuklenen->isTrained()
+    );
+
+    CV_Assert(
+        !rfYuklenen.empty() &&
+        rfYuklenen->isTrained()
+    );
+
+    cout << "SVM Linear yuklendi." << endl;
+    cout << "SVM RBF yuklendi." << endl;
+    cout << "Random Forest yuklendi." << endl;
+
+    // ========================================================
+    // TEST VERİLERİNİ OKU
+    // ========================================================
+
+    FileStorage test(
+        "/content/test.yml",
+        FileStorage::READ
+    );
+
+    CV_Assert(test.isOpened());
+
+    test["X_test"] >> X_test;
+    test["Y_test"] >> Y_test;
+
+    test.release();
+
+    CV_Assert(!X_test.empty());
+    CV_Assert(X_test.type() == CV_32F);
+    CV_Assert(Y_test.type() == CV_32S);
+    CV_Assert(X_test.cols == X_train.cols);
+    CV_Assert(X_test.rows == Y_test.rows);
+    CV_Assert(checkRange(X_test));
+    CV_Assert(checkRange(Y_test, true, nullptr, 0, 5));
+
+    cout << "\nTest resim sayisi : "
+         << X_test.rows << endl;
+
+    // ========================================================
+    // YÜKLENEN MODELLERLE TAHMİN
+    // ========================================================
+
+    double linearTestSure;
+    double rbfTestSure;
+    double rfTestSure;
+
+    Mat tahminLinear = modelTest(
+        linearYuklenen,
+        X_test,
+        linearTestSure
+    );
+
+    Mat tahminRBF = modelTest(
+        rbfYuklenen,
+        X_test,
+        rbfTestSure
+    );
+
+    Mat tahminRF = modelTest(
+        rfYuklenen,
+        X_test,
+        rfTestSure
+    );
+
+    vector<Mat> tahminler = {
+        tahminLinear,
+        tahminRBF,
+        tahminRF
+    };
+
+    vector<string> modeller = {
+        "SVM Linear",
+        "SVM RBF",
+        "Random Forest"
+    };
+
+    vector<double> testSureleri = {
+        linearTestSure,
+        rbfTestSure,
+        rfTestSure
+    };
+
+    // ========================================================
+    // DOĞRULUK SONUÇLARI
+    // ========================================================
+
+    cout << "\n========================================================\n";
+    cout << "                  TEST SONUCLARI\n";
+    cout << "========================================================\n";
+
+    ofstream tablo(
+        "/content/gorev4_tablo.txt"
+    );
+
+    CV_Assert(tablo.is_open());
+
+    for(int i = 0; i < 3; i++) {
+
+        double basari = dogruluk(
+            Y_test,
+            tahminler[i]
+        );
+
+        int dogru = countNonZero(
+            tahminler[i] == Y_test
+        );
+
+        int yanlis = Y_test.rows - dogru;
+
+        cout << "\n" << modeller[i] << endl;
+
+        cout << "---------------------------------------\n";
+
+        cout << "Dogru tahmin       : "
+             << dogru << endl;
+
+        cout << "Yanlis tahmin      : "
+             << yanlis << endl;
+
+        cout << "Dogruluk           : %"
+             << basari << endl;
+
+        cout << "Egitim suresi      : "
+             << egitimSureleri[i]
+             << " saniye" << endl;
+
+        cout << "Test suresi        : "
+             << testSureleri[i]
+             << " ms" << endl;
+
+        tablo << setprecision(12)
+              << i << " "
+              << dogru << " "
+              << yanlis << " "
+              << basari << " "
+              << egitimSureleri[i] << " "
+              << testSureleri[i] << "\n";
+    }
+
+    tablo.close();
+
+    // ========================================================
+    // TAHMİNLERİ KAYDET
+    // ========================================================
+
+    ofstream tahminDosyasi(
+        "/content/gorev4_tahminler.txt"
+    );
+
+    CV_Assert(tahminDosyasi.is_open());
+
+    for(int i = 0; i < Y_test.rows; i++) {
+
+        tahminDosyasi
+            << Y_test.at<int>(i, 0) << " "
+            << tahminLinear.at<int>(i, 0) << " "
+            << tahminRBF.at<int>(i, 0) << " "
+            << tahminRF.at<int>(i, 0) << "\n";
+    }
+
+    tahminDosyasi.close();
+
+    // Görev 5 için YAML sonuçları
+    FileStorage sonuc(
+        "/content/gorev4_sonuclari.yml",
+        FileStorage::WRITE
+    );
+
+    CV_Assert(sonuc.isOpened());
+
+    sonuc << "Y_test" << Y_test;
+
+    sonuc << "SVM_Linear" << tahminLinear;
+
+    sonuc << "SVM_RBF" << tahminRBF;
+
+    sonuc << "Random_Forest" << tahminRF;
+
+    sonuc.release();
+
+    cout << "\n========================================================\n";
+
+    cout << "Model egitimleri ve testler tamamlandi." << endl;
+
+    return 0;
+}
+'''
+
+# ============================================================
+# 4. C++ DERLEME VE ÇALIŞTIRMA
+# ============================================================
+
+with open("/content/gorev4.cpp", "w") as f:
+    f.write(cpp_kodu)
+
+print("\n⏳ C++ kodu derleniyor...", flush=True)
+
+subprocess.run(
+    "g++ -std=c++17 -O2 /content/gorev4.cpp "
+    "-o /content/gorev4 "
+    "$(pkg-config --cflags --libs opencv4)",
+    shell=True,
+    check=True
+)
+
+print("✅ Derleme tamamlandı.")
+print("⏳ Modeller eğitiliyor...")
+print("⏳ trainAuto işlemi biraz zaman alabilir.\n", flush=True)
+
+islem = subprocess.Popen(
+    ["/content/gorev4"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True
+)
+
+for satir in islem.stdout:
+    print(satir, end="", flush=True)
+
+if islem.wait() != 0:
+    raise RuntimeError("C++ programında hata oluştu.")
+
+# ============================================================
+# 5. SONUÇLARIN OKUNMASI
+# ============================================================
+
+tablo = np.loadtxt(
+    "/content/gorev4_tablo.txt",
+    ndmin=2
+)
+
+tahminler = np.loadtxt(
+    "/content/gorev4_tahminler.txt",
+    dtype=int,
+    ndmin=2
+)
+
+parametreler = np.loadtxt(
+    "/content/model_parametreleri.txt"
+)
+
+gercek = tahminler[:, 0]
+
+svm_linear = tahminler[:, 1]
+svm_rbf = tahminler[:, 2]
+random_forest = tahminler[:, 3]
+
+model_tahminleri = [
+    svm_linear,
+    svm_rbf,
+    random_forest
+]
+
+# Test resimlerinin yolları
+test_resimleri = []
+test_etiketleri = []
+
+with open(test_yolu, "r") as f:
+
+    for satir in f:
+
+        yol, etiket = satir.strip().rsplit(" ", 1)
+
+        test_resimleri.append(yol)
+
+        test_etiketleri.append(int(etiket))
+
+test_etiketleri = np.array(test_etiketleri)
+
+assert np.array_equal(
+    gercek,
+    test_etiketleri
+), "Test listesi ve matris etiketleri uyuşmuyor."
+
+def resim_oku(yol):
+
+    resim = cv2.imread(yol)
+
+    if resim is None:
+
+        raise ValueError(
+            f"Resim okunamadı: {yol}"
+        )
+
+    return cv2.cvtColor(
+        resim,
+        cv2.COLOR_BGR2RGB
+    )
+
+# ============================================================
+# 6. GÖRSEL ÇIKTI 1 - MODEL PARAMETRELERİ
+# ============================================================
+
+print("\n" + "=" * 65)
+print("MODEL PARAMETRELERİ")
+print("=" * 65)
+
+parametre_df = pd.DataFrame({
+
+    "Model": model_isimleri,
+
+    "C": [
+        f"{parametreler[0]:.4g}",
+        f"{parametreler[1]:.4g}",
+        "—"
+    ],
+
+    "Gamma": [
+        "—",
+        f"{parametreler[2]:.4g}",
+        "—"
+    ],
+
+    "Ağaç Sayısı": [
+        "—",
+        "—",
+        int(parametreler[3])
+    ],
+
+    "Maksimum Derinlik": [
+        "—",
+        "—",
+        int(parametreler[4])
+    ],
+
+    "Parametre Seçimi": [
+        "trainAuto",
+        "trainAuto",
+        "Sabit"
+    ]
+
+})
+
+display(
+    parametre_df.style
+    .set_properties(**{
+        "text-align": "center"
+    })
+    .hide(axis="index")
+)
+
+# ============================================================
+# 7. GÖRSEL ÇIKTI 2 - GENEL SONUÇ TABLOSU
+# ============================================================
+
+print("\n" + "=" * 65)
+print("MODEL BAŞARI KARŞILAŞTIRMASI")
+print("=" * 65)
+
+sonuc_df = pd.DataFrame({
+
+    "Model": model_isimleri,
+
+    "Doğru": tablo[:, 1].astype(int),
+
+    "Yanlış": tablo[:, 2].astype(int),
+
+    "Doğruluk (%)": tablo[:, 3],
+
+    "Eğitim Süresi (sn)": tablo[:, 4],
+
+    "Test Süresi (ms)": tablo[:, 5]
+
+})
+
+display(
+    sonuc_df.style
+    .format({
+        "Doğruluk (%)": "{:.2f}",
+        "Eğitim Süresi (sn)": "{:.4f}",
+        "Test Süresi (ms)": "{:.4f}"
+    })
+    .background_gradient(
+        cmap="Greens",
+        subset=["Doğruluk (%)"],
+        vmin=0,
+        vmax=100
+    )
+    .set_properties(**{
+        "text-align": "center"
+    })
+    .hide(axis="index")
+)
+
+# ============================================================
+# 8. GÖRSEL ÇIKTI 3 - DOĞRULUK VE TAHMİN SAYILARI
+# ============================================================
+
+fig, axes = plt.subplots(
+    1, 2,
+    figsize=(17, 6)
+)
+
+# Doğruluk grafiği
+cubuklar = axes[0].bar(
+    model_isimleri,
+    tablo[:, 3],
+    color=renkler,
+    width=0.6
+)
+
+axes[0].bar_label(
+    cubuklar,
+    fmt="%.2f%%",
+    padding=5,
+    fontsize=13,
+    fontweight="bold"
+)
+
+axes[0].set_ylim(0, 110)
+
+axes[0].set_ylabel("Doğruluk (%)")
+
+axes[0].set_title(
+    "Modellerin Doğruluk Karşılaştırması",
+    fontsize=15,
+    fontweight="bold"
+)
+
+axes[0].grid(axis="y", alpha=0.25)
+
+# Doğru ve yanlış tahmin grafiği
+x = np.arange(3)
+
+b1 = axes[1].bar(
+    x,
+    tablo[:, 1],
+    color="#16A34A",
+    label="Doğru",
+    width=0.6
+)
+
+b2 = axes[1].bar(
+    x,
+    tablo[:, 2],
+    bottom=tablo[:, 1],
+    color="#DC2626",
+    label="Yanlış",
+    width=0.6
+)
+
+axes[1].bar_label(
+    b1,
+    label_type="center",
+    color="white",
+    fontsize=13,
+    fontweight="bold"
+)
+
+axes[1].bar_label(
+    b2,
+    label_type="center",
+    color="white",
+    fontsize=13,
+    fontweight="bold"
+)
+
+axes[1].set_xticks(x)
+
+axes[1].set_xticklabels(model_isimleri)
+
+axes[1].set_ylim(0, len(gercek) * 1.18)
+
+axes[1].set_ylabel("Resim sayısı")
+
+axes[1].set_title(
+    "Doğru ve Yanlış Tahmin Sayıları",
+    fontsize=15,
+    fontweight="bold"
+)
+
+axes[1].legend(ncol=2)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 9. GÖRSEL ÇIKTI 4 - EĞİTİM VE TEST SÜRELERİ
+# ============================================================
+
+fig, axes = plt.subplots(
+    1, 2,
+    figsize=(17, 6)
+)
+
+# Eğitim süresi
+b1 = axes[0].bar(
+    model_isimleri,
+    tablo[:, 4],
+    color=renkler,
+    width=0.6
+)
+
+axes[0].bar_label(
+    b1,
+    fmt="%.3f sn",
+    padding=5,
+    fontsize=11
+)
+
+axes[0].set_ylim(
+    0,
+    max(tablo[:, 4]) * 1.2 + 0.001
+)
+
+axes[0].set_title(
+    "Model Eğitim Süreleri",
+    fontsize=15,
+    fontweight="bold"
+)
+
+axes[0].set_ylabel("Süre (saniye)")
+
+axes[0].grid(axis="y", alpha=0.25)
+
+# Test süresi
+b2 = axes[1].bar(
+    model_isimleri,
+    tablo[:, 5],
+    color=renkler,
+    width=0.6
+)
+
+axes[1].bar_label(
+    b2,
+    fmt="%.3f ms",
+    padding=5,
+    fontsize=11
+)
+
+axes[1].set_ylim(
+    0,
+    max(tablo[:, 5]) * 1.2 + 0.001
+)
+
+axes[1].set_title(
+    "Test Kümesinin Tahmin Süreleri",
+    fontsize=15,
+    fontweight="bold"
+)
+
+axes[1].set_ylabel("Süre (milisaniye)")
+
+axes[1].grid(axis="y", alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 10. GÖRSEL ÇIKTI 5 - KARIŞIKLIK MATRİSLERİ
+# ============================================================
+
+fig, axes = plt.subplots(
+    1, 3,
+    figsize=(22, 7)
+)
+
+fig.suptitle(
+    "SVM ve Random Forest — Karışıklık Matrisleri",
+    fontsize=21,
+    fontweight="bold"
+)
+
+haritalar = [
+    "Blues",
+    "Oranges",
+    "Greens"
+]
+
+maksimum = max(
+    np.bincount(gercek, minlength=5)
+)
+
+for i, tahmin in enumerate(model_tahminleri):
+
+    cm = confusion_matrix(
+        gercek,
+        tahmin,
+        labels=range(5)
+    )
+
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt="d",
+        cmap=haritalar[i],
+        xticklabels=siniflar,
+        yticklabels=siniflar,
+        linewidths=1,
+        linecolor="white",
+        square=True,
+        vmin=0,
+        vmax=maksimum,
+        annot_kws={"size": 14},
+        ax=axes[i]
+    )
+
+    axes[i].set_title(
+        f"{model_isimleri[i]}\n"
+        f"Doğruluk: %{tablo[i, 3]:.2f}",
+        fontsize=15,
+        fontweight="bold"
+    )
+
+    axes[i].set_xlabel("Tahmin edilen sınıf")
+
+    axes[i].set_ylabel("Gerçek sınıf")
+
+    axes[i].tick_params(
+        axis="x",
+        rotation=35
+    )
+
+    axes[i].tick_params(
+        axis="y",
+        rotation=0
+    )
+
+plt.tight_layout(rect=[0, 0, 1, 0.93])
+plt.show()
+
+# ============================================================
+# 11. GÖRSEL ÇIKTI 6 - RESİMLER ÜZERİNDE TAHMİNLER
+# ============================================================
+
+rng = np.random.default_rng(42)
+
+ornek_indeksler = []
+
+# Her sınıftan 2 test resmi
+for etiket in range(5):
+
+    indeksler = np.where(
+        gercek == etiket
+    )[0]
+
+    secilen = rng.choice(
+        indeksler,
+        size=min(2, len(indeksler)),
+        replace=False
+    )
+
+    ornek_indeksler.extend(secilen)
+
+fig, axes = plt.subplots(
+    len(ornek_indeksler),
+    4,
+    figsize=(17, 3.1 * len(ornek_indeksler)),
+    squeeze=False
+)
+
+fig.suptitle(
+    "Test Resimleri Üzerinde Model Tahminleri\n"
+    "Mavi: Gerçek sınıf   |   Yeşil: Doğru   |   Kırmızı: Yanlış",
+    fontsize=19,
+    fontweight="bold",
+    y=1.005
+)
+
+for satir, indeks in enumerate(ornek_indeksler):
+
+    resim = resim_oku(
+        test_resimleri[indeks]
+    )
+
+    etiket = gercek[indeks]
+
+    # Gerçek resim
+    axes[satir, 0].imshow(resim)
+
+    axes[satir, 0].set_title(
+        f"Gerçek Sınıf\n{siniflar[etiket]}",
+        fontsize=12,
+        fontweight="bold",
+        color="#2563EB"
+    )
+
+    axes[satir, 0].set_xticks([])
+    axes[satir, 0].set_yticks([])
+
+    for cerceve in axes[satir, 0].spines.values():
+
+        cerceve.set_color("#2563EB")
+        cerceve.set_linewidth(3)
+
+    # Üç modelin tahmini
+    for j, tahminler_model in enumerate(model_tahminleri):
+
+        tahmin = tahminler_model[indeks]
+
+        dogru = tahmin == etiket
+
+        renk = (
+            "#15803D" if dogru else "#DC2626"
+        )
+
+        durum = (
+            "Doğru" if dogru else "Yanlış"
+        )
+
+        ax = axes[satir, j+1]
+
+        ax.imshow(resim)
+
+        ax.set_title(
+            f"{model_isimleri[j]}\n"
+            f"{siniflar[tahmin]} — {durum}",
+            fontsize=11,
+            color=renk,
+            fontweight="bold"
+        )
+
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        for cerceve in ax.spines.values():
+
+            cerceve.set_color(renk)
+            cerceve.set_linewidth(3)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 12. GÖRSEL ÇIKTI 7 - YANLIŞ SINIFLANDIRILAN RESİMLER
+# ============================================================
+
+fig, axes = plt.subplots(
+    3, 5,
+    figsize=(21, 14)
+)
+
+fig.suptitle(
+    "Modellerin Yanlış Sınıflandırdığı Test Resimleri",
+    fontsize=20,
+    fontweight="bold"
+)
+
+for i, tahmin in enumerate(model_tahminleri):
+
+    yanlislar = np.where(
+        gercek != tahmin
+    )[0]
+
+    print(
+        f"{model_isimleri[i]} yanlış tahmin sayısı: "
+        f"{len(yanlislar)}"
+    )
+
+    adet = min(5, len(yanlislar))
+
+    secilen = rng.choice(
+        yanlislar,
+        size=adet,
+        replace=False
+    )
+
+    for j in range(5):
+
+        ax = axes[i, j]
+
+        if j >= adet:
+
+            ax.axis("off")
+            continue
+
+        indeks = secilen[j]
+
+        resim = resim_oku(
+            test_resimleri[indeks]
+        )
+
+        ax.imshow(resim)
+
+        ax.set_title(
+            f"{model_isimleri[i]}\n"
+            f"Gerçek: {siniflar[gercek[indeks]]}\n"
+            f"Tahmin: {siniflar[tahmin[indeks]]}",
+            fontsize=11,
+            fontweight="bold",
+            color="#DC2626"
+        )
+
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        for cerceve in ax.spines.values():
+
+            cerceve.set_color("#DC2626")
+            cerceve.set_linewidth(2)
+
+plt.tight_layout(rect=[0, 0, 1, 0.94])
+plt.show()
+
+# ============================================================
+# 13. GÖRSEL ÇIKTI 8 - SINIF BAZINDA BAŞARI
+# ============================================================
+
+sinif_sonuclari = []
+
+for tahmin in model_tahminleri:
+
+    oranlar = []
+
+    for etiket in range(5):
+
+        maske = gercek == etiket
+
+        oran = np.mean(
+            tahmin[maske] == gercek[maske]
+        ) * 100
+
+        oranlar.append(oran)
+
+    sinif_sonuclari.append(oranlar)
+
+sinif_df = pd.DataFrame(
+    sinif_sonuclari,
+    columns=siniflar,
+    index=model_isimleri
+)
+
+plt.figure(figsize=(14, 5))
+
+sns.heatmap(
+    sinif_df,
+    annot=True,
+    fmt=".2f",
+    cmap="YlGnBu",
+    vmin=0,
+    vmax=100,
+    linewidths=1.5,
+    linecolor="white",
+    annot_kws={
+        "size": 14,
+        "weight": "bold"
+    },
+    cbar_kws={
+        "label": "Doğru tanıma oranı (%)"
+    }
+)
+
+plt.title(
+    "Modellerin Sınıf Bazında Başarı Oranları",
+    fontsize=17,
+    fontweight="bold",
+    pad=18
+)
+
+plt.xlabel("Sınıflar")
+plt.ylabel("Modeller")
+
+plt.yticks(rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 14. GÖRSEL ÇIKTI 9 - SINIF BAZINDA SÜTUN GRAFİĞİ
+# ============================================================
+
+fig, ax = plt.subplots(figsize=(16, 6))
+
+x = np.arange(len(siniflar))
+
+genislik = 0.25
+
+for i, model in enumerate(model_isimleri):
+
+    cubuk = ax.bar(
+        x + (i - 1) * genislik,
+        sinif_sonuclari[i],
+        genislik,
+        label=model,
+        color=renkler[i]
+    )
+
+    ax.bar_label(
+        cubuk,
+        fmt="%.1f",
+        padding=4,
+        fontsize=9
+    )
+
+ax.set_xticks(x)
+
+ax.set_xticklabels(
+    siniflar,
+    fontsize=12
+)
+
+ax.set_ylim(0, 120)
+
+ax.set_ylabel("Doğru tanıma oranı (%)")
+
+ax.set_title(
+    "Her Sınıf İçin Model Başarı Karşılaştırması",
+    fontsize=17,
+    fontweight="bold"
+)
+
+ax.legend(ncol=3)
+
+ax.grid(axis="y", alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 15. KAYDEDİLEN MODELLERİN KONTROLÜ
+# ============================================================
+
+print("\n" + "=" * 65)
+print("KAYDEDİLEN MODEL DOSYALARI")
+print("=" * 65)
+
+model_dosyalari = [
+    "svm_linear.xml",
+    "svm_rbf.xml",
+    "random_forest.xml"
+]
+
+model_bilgileri = []
+
+for isim, dosya in zip(
+    model_isimleri,
+    model_dosyalari
+):
+
+    yol = os.path.join(
+        model_yolu,
+        dosya
+    )
+
+    boyut = os.path.getsize(yol) / (1024 * 1024)
+
+    model_bilgileri.append({
+
+        "Model": isim,
+
+        "Dosya": dosya,
+
+        "Boyut (MB)": round(boyut, 3),
+
+        "Durum": "Kaydedildi ve yüklendi"
+    })
+
+display(
+    pd.DataFrame(model_bilgileri)
+    .style
+    .hide(axis="index")
+)
+
+# ============================================================
+# 16. GENEL DEĞERLENDİRME
+# ============================================================
+
+print("\n" + "=" * 65)
+print("GÖREV 4 — GENEL SONUÇLAR")
+print("=" * 65)
+
+for i, model in enumerate(model_isimleri):
+
+    print(f"\n{model}")
+
+    print("-" * 45)
+
+    print(
+        f"Doğruluk       : %{tablo[i, 3]:.2f}"
+    )
+
+    print(
+        f"Doğru tahmin   : {int(tablo[i, 1])}"
+    )
+
+    print(
+        f"Yanlış tahmin  : {int(tablo[i, 2])}"
+    )
+
+    print(
+        f"Eğitim süresi  : {tablo[i, 4]:.4f} sn"
+    )
+
+    print(
+        f"Test süresi    : {tablo[i, 5]:.4f} ms"
+    )
+
+print("\n" + "=" * 65)
+
+print("✅ Linear SVM eğitildi.")
+print("✅ RBF SVM eğitildi.")
+print("✅ Random Forest eğitildi.")
+print("✅ trainAuto ile parametreler belirlendi.")
+print("✅ Modeller XML dosyalarına kaydedildi.")
+print("✅ Modeller dosyadan yeniden yüklendi.")
+print("✅ Test tahminleri gerçekleştirildi.")
+print("✅ Karışıklık matrisleri oluşturuldu.")
+print("✅ Görsel karşılaştırmalar tamamlandı.")
+
+print("\n🎉 GÖREV 4 BAŞARIYLA TAMAMLANDI.")
+
+print("=" * 65)
