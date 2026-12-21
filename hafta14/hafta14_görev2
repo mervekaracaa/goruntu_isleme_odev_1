@@ -1,0 +1,1043 @@
+# ============================================================
+# HAFTA 14 - GÖREV 2
+# RENK HISTOGRAMI + LBP + HOG
+# NORMALİZASYON VE GÖRSELLEŞTİRME
+# ============================================================
+
+import os
+import subprocess
+import numpy as np
+import matplotlib.pyplot as plt
+import cv2
+
+os.chdir("/content")
+
+# ============================================================
+# 1. VERİ KÜMESİ DOSYA YOLLARI
+# ============================================================
+
+dosya_yolu = "/content/101_ObjectCategories.tar.gz"
+veri_yolu = "/content/101_ObjectCategories"
+
+train_yolu = "/content/train.txt"
+test_yolu = "/content/test.txt"
+
+siniflar = [
+    "airplanes",
+    "Motorbikes",
+    "watch",
+    "bonsai",
+    "butterfly"
+]
+
+if not all(os.path.exists(p) for p in
+           [veri_yolu, train_yolu, test_yolu]):
+
+    raise FileNotFoundError("Önce Görev 1'i çalıştırınız!")
+
+os.makedirs("/content/gorseller", exist_ok=True)
+
+print("✅ Veri kümesi bulundu.")
+print("✅ Eğitim ve test listeleri bulundu.")
+
+# ============================================================
+# 2. OPENCV C++ KONTROLÜ
+# ============================================================
+
+if subprocess.run(
+    ["pkg-config", "--exists", "opencv4"]
+).returncode != 0:
+
+    print("OpenCV C++ kütüphaneleri kuruluyor...", flush=True)
+
+    subprocess.run(
+        ["apt-get", "update", "-qq"],
+        check=True
+    )
+
+    subprocess.run(
+        ["apt-get", "install", "-y", "-qq", "libopencv-dev"],
+        check=True
+    )
+
+# ============================================================
+# 3. C++ KODU
+# ============================================================
+
+cpp_kodu = r'''
+
+#include <opencv2/opencv.hpp>
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <string>
+#include <cmath>
+#include <iomanip>
+#include <algorithm>
+
+using namespace std;
+using namespace cv;
+
+// ============================================================
+// 1. RENK HISTOGRAMI
+// ============================================================
+
+Mat renkHistogrami(const Mat& resim) {
+
+    Mat hsv;
+
+    cvtColor(resim, hsv, COLOR_BGR2HSV);
+
+    // 8 x 8 x 8 = 512
+    Mat histogram = Mat::zeros(1, 512, CV_32F);
+
+    for(int y = 0; y < hsv.rows; y++) {
+
+        for(int x = 0; x < hsv.cols; x++) {
+
+            Vec3b piksel = hsv.at<Vec3b>(y, x);
+
+            int h = piksel[0] * 8 / 180;
+            int s = piksel[1] * 8 / 256;
+            int v = piksel[2] * 8 / 256;
+
+            int indeks = h * 64 + s * 8 + v;
+
+            histogram.at<float>(0, indeks)++;
+        }
+    }
+
+    // L2 normalizasyonu
+    normalize(histogram, histogram, 1, 0, NORM_L2);
+
+    return histogram;
+}
+
+// ============================================================
+// 2. LOCAL BINARY PATTERN - LBP
+// ============================================================
+
+Mat lbpHistogrami(const Mat& gri, Mat& lbpGoruntu) {
+
+    Mat histogram = Mat::zeros(1, 256, CV_32F);
+
+    lbpGoruntu = Mat::zeros(gri.size(), CV_8UC1);
+
+    for(int y = 1; y < gri.rows - 1; y++) {
+
+        for(int x = 1; x < gri.cols - 1; x++) {
+
+            uchar merkez = gri.at<uchar>(y, x);
+
+            unsigned char kod = 0;
+
+            kod |= (gri.at<uchar>(y-1,x-1) >= merkez) << 7;
+            kod |= (gri.at<uchar>(y-1,x)   >= merkez) << 6;
+            kod |= (gri.at<uchar>(y-1,x+1) >= merkez) << 5;
+            kod |= (gri.at<uchar>(y,x+1)   >= merkez) << 4;
+            kod |= (gri.at<uchar>(y+1,x+1) >= merkez) << 3;
+            kod |= (gri.at<uchar>(y+1,x)   >= merkez) << 2;
+            kod |= (gri.at<uchar>(y+1,x-1) >= merkez) << 1;
+            kod |= (gri.at<uchar>(y,x-1)   >= merkez) << 0;
+
+            // LBP görüntüsünü oluştur
+            lbpGoruntu.at<uchar>(y, x) = kod;
+
+            // LBP histogramını oluştur
+            histogram.at<float>(0, kod)++;
+        }
+    }
+
+    normalize(histogram, histogram, 1, 0, NORM_L2);
+
+    return histogram;
+}
+
+// ============================================================
+// 3. HOG ÖZNİTELİK ÇIKARMA
+// ============================================================
+
+Mat hogOzniteligi(
+    const Mat& gri,
+    Mat& hogGoruntu,
+    bool gorsellestir
+) {
+
+    Mat gx, gy;
+
+    // Gradyan hesaplama
+    Sobel(gri, gx, CV_32F, 1, 0, 3);
+    Sobel(gri, gy, CV_32F, 0, 1, 3);
+
+    Mat buyukluk, aci;
+
+    cartToPolar(gx, gy, buyukluk, aci, true);
+
+    const int hucreBoyutu = 8;
+    const int binSayisi = 9;
+
+    int satir = gri.rows / hucreBoyutu;
+    int sutun = gri.cols / hucreBoyutu;
+
+    Mat hucreler = Mat::zeros(
+        satir * sutun,
+        binSayisi,
+        CV_32F
+    );
+
+    // Hücre histogramlarının hesaplanması
+    for(int y = 0; y < gri.rows; y++) {
+
+        for(int x = 0; x < gri.cols; x++) {
+
+            float derece = fmod(
+                aci.at<float>(y, x),
+                180.0f
+            );
+
+            float mag = buyukluk.at<float>(y, x);
+
+            int hucreY = y / hucreBoyutu;
+            int hucreX = x / hucreBoyutu;
+
+            int indeks = hucreY * sutun + hucreX;
+
+            float konum = derece / 20.0f;
+
+            int alt = (int)floor(konum) % binSayisi;
+            int ust = (alt + 1) % binSayisi;
+
+            float agirlik = konum - floor(konum);
+
+            hucreler.at<float>(indeks, alt) +=
+                mag * (1.0f - agirlik);
+
+            hucreler.at<float>(indeks, ust) +=
+                mag * agirlik;
+        }
+    }
+
+    // ========================================================
+    // HOG GÖRSELLEŞTİRME
+    // ========================================================
+
+    if(gorsellestir) {
+
+        const int olcek = 4;
+
+        hogGoruntu = Mat::zeros(
+            gri.rows * olcek,
+            gri.cols * olcek,
+            CV_8UC1
+        );
+
+        double maksimum;
+
+        minMaxLoc(hucreler, nullptr, &maksimum);
+
+        for(int y = 0; y < satir; y++) {
+
+            for(int x = 0; x < sutun; x++) {
+
+                int indeks = y * sutun + x;
+
+                int merkezX = (x * 8 + 4) * olcek;
+                int merkezY = (y * 8 + 4) * olcek;
+
+                for(int b = 0; b < binSayisi; b++) {
+
+                    float deger =
+                        hucreler.at<float>(indeks, b);
+
+                    if(deger <= 0 || maksimum <= 0)
+                        continue;
+
+                    double oran = sqrt(deger / maksimum);
+
+                    double yon = b * 20.0 * CV_PI / 180.0;
+
+                    double uzunluk = 14.0 * oran;
+
+                    int dx = cvRound(cos(yon) * uzunluk);
+                    int dy = cvRound(sin(yon) * uzunluk);
+
+                    Point p1(merkezX - dx, merkezY - dy);
+                    Point p2(merkezX + dx, merkezY + dy);
+
+                    line(
+                        hogGoruntu,
+                        p1,
+                        p2,
+                        Scalar(255 * oran),
+                        2,
+                        LINE_AA
+                    );
+                }
+            }
+        }
+    }
+
+    // ========================================================
+    // HOG BLOK NORMALİZASYONU
+    // ========================================================
+
+    int toplamBoyut =
+        (satir - 1) * (sutun - 1) * 4 * binSayisi;
+
+    Mat hog = Mat::zeros(1, toplamBoyut, CV_32F);
+
+    int sayac = 0;
+
+    for(int y = 0; y < satir - 1; y++) {
+
+        for(int x = 0; x < sutun - 1; x++) {
+
+            Mat blok = Mat::zeros(1, 36, CV_32F);
+
+            int k = 0;
+
+            for(int i = 0; i < 2; i++) {
+
+                for(int j = 0; j < 2; j++) {
+
+                    int indeks =
+                        (y + i) * sutun + (x + j);
+
+                    for(int b = 0; b < binSayisi; b++) {
+
+                        blok.at<float>(0, k++) =
+                            hucreler.at<float>(indeks, b);
+                    }
+                }
+            }
+
+            normalize(blok, blok, 1, 0, NORM_L2);
+
+            for(int i = 0; i < 36; i++) {
+
+                hog.at<float>(0, sayac++) =
+                    blok.at<float>(0, i);
+            }
+        }
+    }
+
+    normalize(hog, hog, 1, 0, NORM_L2);
+
+    return hog;
+}
+
+// ============================================================
+// 4. ÖZNİTELİKLERİN BİRLEŞTİRİLMESİ
+// ============================================================
+
+Mat oznitelikCikar(
+    const Mat& resim,
+    int etiket,
+    bool gorsellestir
+) {
+
+    Mat roi, gri;
+
+    // 128x128 boyutlandırma
+    resize(
+        resim,
+        roi,
+        Size(128, 128)
+    );
+
+    cvtColor(roi, gri, COLOR_BGR2GRAY);
+
+    Mat lbpGoruntu;
+    Mat hogGoruntu;
+
+    // Öznitelikleri hesapla
+    Mat renk = renkHistogrami(roi);
+
+    Mat lbp = lbpHistogrami(gri, lbpGoruntu);
+
+    Mat hog = hogOzniteligi(
+        gri,
+        hogGoruntu,
+        gorsellestir
+    );
+
+    // Uç uca ekle
+    Mat birlesik;
+
+    vector<Mat> ozellikler = {
+        renk,
+        lbp,
+        hog
+    };
+
+    hconcat(ozellikler, birlesik);
+
+    // ========================================================
+    // Görsel çıktılar için örnekleri kaydet
+    // ========================================================
+
+    if(gorsellestir) {
+
+        string yol = "/content/gorseller/";
+
+        string id = to_string(etiket);
+
+        imwrite(yol + "orijinal_" + id + ".png", resim);
+
+        imwrite(yol + "roi_" + id + ".png", roi);
+
+        imwrite(yol + "gri_" + id + ".png", gri);
+
+        imwrite(yol + "lbp_" + id + ".png", lbpGoruntu);
+
+        imwrite(yol + "hog_" + id + ".png", hogGoruntu);
+
+        // Histogram ve öznitelik değerlerini kaydet
+        ofstream dosya(
+            yol + "ozellik_" + id + ".txt"
+        );
+
+        dosya << setprecision(9);
+
+        for(int i = 0; i < birlesik.cols; i++) {
+
+            dosya << birlesik.at<float>(0, i)
+                  << endl;
+        }
+
+        dosya.close();
+    }
+
+    return birlesik;
+}
+
+// ============================================================
+// 5. ÖZNİTELİK MATRİSİNİN OLUŞTURULMASI
+// ============================================================
+
+void veriHazirla(
+    const string& listeYolu,
+    Mat& X,
+    Mat& Y,
+    bool egitimMi
+) {
+
+    ifstream dosya(listeYolu);
+
+    if(!dosya.is_open()) {
+
+        cerr << "Liste dosyasi acilamadi!" << endl;
+
+        exit(1);
+    }
+
+    string resimYolu;
+
+    int etiket;
+
+    int sayac = 0;
+
+    vector<bool> kaydedildi(5, false);
+
+    while(dosya >> resimYolu >> etiket) {
+
+        CV_Assert(etiket >= 0 && etiket < 5);
+
+        Mat resim = imread(resimYolu, IMREAD_COLOR);
+
+        if(resim.empty()) {
+
+            cerr << "Resim okunamadi: "
+                 << resimYolu << endl;
+
+            exit(1);
+        }
+
+        // Her sınıftan yalnızca bir eğitim resmi göster
+        bool goster = egitimMi && !kaydedildi[etiket];
+
+        Mat oznitelik = oznitelikCikar(
+            resim,
+            etiket,
+            goster
+        );
+
+        if(goster) {
+
+            kaydedildi[etiket] = true;
+        }
+
+        // Her satır bir resim
+        X.push_back(oznitelik);
+
+        // Her resmin etiketi
+        Y.push_back(etiket);
+
+        sayac++;
+
+        if(sayac % 50 == 0) {
+
+            cout << sayac
+                 << " resim islendi." << endl;
+        }
+    }
+
+    X.convertTo(X, CV_32F);
+    Y.convertTo(Y, CV_32S);
+
+    CV_Assert(!X.empty());
+    CV_Assert(X.cols == 8868);
+    CV_Assert(X.rows == Y.rows);
+    CV_Assert(checkRange(X));
+
+    cout << "Toplam " << sayac
+         << " resim tamamlandi." << endl;
+}
+
+// ============================================================
+// 6. ANA PROGRAM
+// ============================================================
+
+int main() {
+
+    string veriYolu =
+        "/content/101_ObjectCategories/";
+
+    string trainYolu = "/content/train.txt";
+    string testYolu = "/content/test.txt";
+
+    Mat X_train, Y_train;
+    Mat X_test, Y_test;
+
+    cout << "===================================================\n";
+    cout << "          GOREV 2 - OZNITELIK CIKARMA\n";
+    cout << "===================================================\n";
+
+    cout << "OpenCV Surumu : " << CV_VERSION << endl;
+
+    cout << "Veri yolu     : " << veriYolu << endl;
+
+    cout << "\nEGITIM VERILERI ISLENIYOR...\n";
+
+    veriHazirla(
+        trainYolu,
+        X_train,
+        Y_train,
+        true
+    );
+
+    cout << "\nTEST VERILERI ISLENIYOR...\n";
+
+    veriHazirla(
+        testYolu,
+        X_test,
+        Y_test,
+        false
+    );
+
+    // Matris tipi doğrulama
+    CV_Assert(X_train.type() == CV_32F);
+    CV_Assert(X_test.type() == CV_32F);
+    CV_Assert(Y_train.type() == CV_32S);
+    CV_Assert(Y_test.type() == CV_32S);
+
+    cout << "\n===================================================\n";
+    cout << "               OZNITELIK BOYUTLARI\n";
+    cout << "===================================================\n";
+
+    cout << "ROI Boyutu       : 128 x 128" << endl;
+    cout << "Renk Histogrami  : 512" << endl;
+    cout << "LBP              : 256" << endl;
+    cout << "HoG              : 8100" << endl;
+    cout << "Toplam           : " << X_train.cols << endl;
+
+    cout << "\n===================================================\n";
+    cout << "                MATRIS BOYUTLARI\n";
+    cout << "===================================================\n";
+
+    cout << "X_train : " << X_train.rows
+         << " x " << X_train.cols
+         << " | CV_32F" << endl;
+
+    cout << "Y_train : " << Y_train.rows
+         << " x " << Y_train.cols
+         << " | CV_32S" << endl;
+
+    cout << "X_test  : " << X_test.rows
+         << " x " << X_test.cols
+         << " | CV_32F" << endl;
+
+    cout << "Y_test  : " << Y_test.rows
+         << " x " << Y_test.cols
+         << " | CV_32S" << endl;
+
+    // ========================================================
+    // NORMALİZASYON KONTROLÜ
+    // ========================================================
+
+    cout << "\n===================================================\n";
+    cout << "             NORMALIZASYON KONTROLU\n";
+    cout << "===================================================\n";
+
+    Mat ilk = X_train.row(0);
+
+    cout << fixed << setprecision(4);
+
+    cout << "Renk L2 Norm : "
+         << norm(ilk.colRange(0, 512)) << endl;
+
+    cout << "LBP L2 Norm  : "
+         << norm(ilk.colRange(512, 768)) << endl;
+
+    cout << "HoG L2 Norm  : "
+         << norm(ilk.colRange(768, 8868)) << endl;
+
+    // ========================================================
+    // VERİLERİ KAYDET
+    // ========================================================
+
+    FileStorage train(
+        "/content/egitim.yml",
+        FileStorage::WRITE | FileStorage::BASE64
+    );
+
+    FileStorage test(
+        "/content/test.yml",
+        FileStorage::WRITE | FileStorage::BASE64
+    );
+
+    CV_Assert(train.isOpened() && test.isOpened());
+
+    train << "X_train" << X_train;
+    train << "Y_train" << Y_train;
+
+    test << "X_test" << X_test;
+    test << "Y_test" << Y_test;
+
+    train.release();
+    test.release();
+
+    cout << "\nEgitim ve test matrisleri kaydedildi." << endl;
+
+    cout << "Oznitelik cikarma tamamlandi." << endl;
+
+    return 0;
+}
+'''
+
+# ============================================================
+# 4. C++ DERLEME VE ÇALIŞTIRMA
+# ============================================================
+
+with open("/content/gorev2.cpp", "w") as f:
+    f.write(cpp_kodu)
+
+print("\n⏳ C++ kodu derleniyor...", flush=True)
+
+subprocess.run(
+    "g++ -std=c++17 -O2 /content/gorev2.cpp "
+    "-o /content/gorev2 "
+    "$(pkg-config --cflags --libs opencv4)",
+    shell=True,
+    check=True
+)
+
+print("✅ Derleme tamamlandı.")
+print("⏳ Öznitelikler çıkarılıyor...\n", flush=True)
+
+islem = subprocess.Popen(
+    ["/content/gorev2"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True
+)
+
+for satir in islem.stdout:
+    print(satir, end="", flush=True)
+
+if islem.wait() != 0:
+    raise RuntimeError("C++ programında hata oluştu.")
+
+# ============================================================
+# 5. GÖRSEL ÇIKTI
+# ORİJİNAL + ROI + RENK HISTOGRAMI + LBP + HOG
+# ============================================================
+
+print("\n📊 Görsel sonuçlar hazırlanıyor...\n")
+
+gorsel_yolu = "/content/gorseller/"
+
+fig, axes = plt.subplots(
+    5, 5,
+    figsize=(21, 17)
+)
+
+fig.suptitle(
+    "Görev 2 — Renk Histogramı, LBP ve HoG Öznitelikleri",
+    fontsize=22,
+    fontweight="bold",
+    y=0.99
+)
+
+basliklar = [
+    "Orijinal Görüntü",
+    "ROI (128×128)",
+    "HSV Histogramı",
+    "LBP Görüntüsü",
+    "HoG Görüntüsü"
+]
+
+renkler = [
+    "#2563EB",
+    "#DC2626",
+    "#059669",
+    "#9333EA",
+    "#EA580C"
+]
+
+for i, sinif in enumerate(siniflar):
+
+    # Orijinal resim
+    orijinal = cv2.imread(
+        f"{gorsel_yolu}orijinal_{i}.png"
+    )
+
+    orijinal = cv2.cvtColor(
+        orijinal,
+        cv2.COLOR_BGR2RGB
+    )
+
+    # ROI
+    roi = cv2.imread(
+        f"{gorsel_yolu}roi_{i}.png"
+    )
+
+    roi = cv2.cvtColor(
+        roi,
+        cv2.COLOR_BGR2RGB
+    )
+
+    # LBP görüntüsü
+    lbp = cv2.imread(
+        f"{gorsel_yolu}lbp_{i}.png",
+        cv2.IMREAD_GRAYSCALE
+    )
+
+    # HoG görüntüsü
+    hog = cv2.imread(
+        f"{gorsel_yolu}hog_{i}.png",
+        cv2.IMREAD_GRAYSCALE
+    )
+
+    # C++ tarafından hesaplanan öznitelikler
+    ozellik = np.loadtxt(
+        f"{gorsel_yolu}ozellik_{i}.txt"
+    )
+
+    histogram = ozellik[:512]
+
+    # 1. Orijinal
+    axes[i, 0].imshow(orijinal)
+
+    axes[i, 0].set_ylabel(
+        sinif,
+        fontsize=15,
+        fontweight="bold",
+        color=renkler[i]
+    )
+
+    # 2. ROI
+    axes[i, 1].imshow(roi)
+
+    # 3. Renk histogramı
+    axes[i, 2].plot(
+        histogram,
+        color=renkler[i],
+        linewidth=1.2
+    )
+
+    axes[i, 2].fill_between(
+        np.arange(512),
+        histogram,
+        color=renkler[i],
+        alpha=0.25
+    )
+
+    axes[i, 2].set_xlim(0, 511)
+    axes[i, 2].set_xlabel("HSV kutu indeksi")
+    axes[i, 2].set_ylabel("Normalize değer")
+    axes[i, 2].grid(alpha=0.2)
+
+    # 4. LBP
+    axes[i, 3].imshow(
+        lbp,
+        cmap="gray",
+        vmin=0,
+        vmax=255
+    )
+
+    # 5. HoG
+    axes[i, 4].imshow(
+        hog,
+        cmap="gray",
+        vmin=0,
+        vmax=255
+    )
+
+    # Görüntü eksenlerini temizle
+    for j in [0, 1, 3, 4]:
+
+        axes[i, j].set_xticks([])
+        axes[i, j].set_yticks([])
+
+        for cerceve in axes[i, j].spines.values():
+            cerceve.set_visible(False)
+
+    # Sütun başlıkları
+    if i == 0:
+
+        for j in range(5):
+
+            axes[i, j].set_title(
+                basliklar[j],
+                fontsize=15,
+                fontweight="bold",
+                pad=15
+            )
+
+plt.tight_layout(rect=[0, 0, 1, 0.96])
+plt.show()
+
+# ============================================================
+# 6. AYRI AYRI ÖZNİTELİK GRAFİKLERİ
+# ============================================================
+
+fig, axes = plt.subplots(
+    5, 3,
+    figsize=(19, 15)
+)
+
+fig.suptitle(
+    "Normalize Edilmiş Özniteliklerin Dağılımı",
+    fontsize=21,
+    fontweight="bold"
+)
+
+for i, sinif in enumerate(siniflar):
+
+    ozellik = np.loadtxt(
+        f"{gorsel_yolu}ozellik_{i}.txt"
+    )
+
+    renk = ozellik[0:512]
+    lbp = ozellik[512:768]
+    hog = ozellik[768:8868]
+
+    # Renk histogramı
+    axes[i, 0].plot(
+        renk,
+        color="#2563EB",
+        linewidth=1
+    )
+
+    axes[i, 0].fill_between(
+        np.arange(512),
+        renk,
+        color="#2563EB",
+        alpha=0.2
+    )
+
+    axes[i, 0].set_ylabel(
+        sinif,
+        fontsize=13,
+        fontweight="bold"
+    )
+
+    # LBP histogramı
+    axes[i, 1].bar(
+        np.arange(256),
+        lbp,
+        color="#16A34A",
+        width=1
+    )
+
+    # HoG öznitelikleri
+    axes[i, 2].plot(
+        hog,
+        color="#EA580C",
+        linewidth=0.5
+    )
+
+    for j in range(3):
+
+        axes[i, j].grid(alpha=0.2)
+
+        axes[i, j].set_xlabel(
+            "Öznitelik indeksi"
+        )
+
+    if i == 0:
+
+        axes[i, 0].set_title(
+            "Renk Histogramı (512)",
+            fontsize=15,
+            fontweight="bold"
+        )
+
+        axes[i, 1].set_title(
+            "LBP Histogramı (256)",
+            fontsize=15,
+            fontweight="bold"
+        )
+
+        axes[i, 2].set_title(
+            "HoG Öznitelikleri (8100)",
+            fontsize=15,
+            fontweight="bold"
+        )
+
+plt.tight_layout(rect=[0, 0, 1, 0.96])
+plt.show()
+
+# ============================================================
+# 7. BİRLEŞTİRİLMİŞ ÖZNİTELİK VE BOYUT GRAFİĞİ
+# ============================================================
+
+ozellik = np.loadtxt(
+    "/content/gorseller/ozellik_0.txt"
+)
+
+fig, axes = plt.subplots(
+    1, 2,
+    figsize=(19, 5),
+    gridspec_kw={"width_ratios": [2, 1]}
+)
+
+# Birleştirilmiş öznitelik vektörü
+axes[0].plot(
+    np.arange(0, 512),
+    ozellik[:512],
+    color="#2563EB",
+    label="Renk (512)",
+    linewidth=1
+)
+
+axes[0].plot(
+    np.arange(512, 768),
+    ozellik[512:768],
+    color="#16A34A",
+    label="LBP (256)",
+    linewidth=1
+)
+
+axes[0].plot(
+    np.arange(768, 8868),
+    ozellik[768:],
+    color="#EA580C",
+    label="HoG (8100)",
+    linewidth=0.6
+)
+
+axes[0].axvline(
+    512, color="gray", linestyle="--"
+)
+
+axes[0].axvline(
+    768, color="gray", linestyle="--"
+)
+
+axes[0].set_title(
+    "Birleştirilmiş Öznitelik Vektörü — airplanes",
+    fontsize=14,
+    fontweight="bold"
+)
+
+axes[0].set_xlabel("Öznitelik indeksi")
+axes[0].set_ylabel("Normalize değer")
+axes[0].legend()
+axes[0].grid(alpha=0.2)
+
+# Öznitelik boyutları
+isimler = ["Renk", "LBP", "HoG"]
+
+boyutlar = [512, 256, 8100]
+
+cubuklar = axes[1].bar(
+    isimler,
+    boyutlar,
+    color=["#2563EB", "#16A34A", "#EA580C"],
+    width=0.6
+)
+
+axes[1].bar_label(
+    cubuklar,
+    padding=5,
+    fontsize=13,
+    fontweight="bold"
+)
+
+axes[1].set_ylim(0, 9200)
+
+axes[1].set_title(
+    "Öznitelik Boyutları",
+    fontsize=14,
+    fontweight="bold"
+)
+
+axes[1].set_ylabel("Öznitelik sayısı")
+axes[1].grid(axis="y", alpha=0.2)
+
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 8. NORMALİZASYON SONUÇ TABLOSU
+# ============================================================
+
+import pandas as pd
+from IPython.display import display
+
+sonuclar = []
+
+for i, sinif in enumerate(siniflar):
+
+    ozellik = np.loadtxt(
+        f"{gorsel_yolu}ozellik_{i}.txt"
+    )
+
+    sonuclar.append({
+        "Sınıf": sinif,
+        "Renk L2 Norm": np.linalg.norm(ozellik[:512]),
+        "LBP L2 Norm": np.linalg.norm(ozellik[512:768]),
+        "HoG L2 Norm": np.linalg.norm(ozellik[768:]),
+        "Toplam Boyut": len(ozellik)
+    })
+
+df = pd.DataFrame(sonuclar)
+
+print("\nNORMALİZASYON KONTROL TABLOSU\n")
+
+display(
+    df.style
+    .format({
+        "Renk L2 Norm": "{:.4f}",
+        "LBP L2 Norm": "{:.4f}",
+        "HoG L2 Norm": "{:.4f}"
+    })
+    .set_properties(**{
+        "text-align": "center"
+    })
+    .hide(axis="index")
+)
+
+print("\n" + "=" * 60)
+print("✅ GÖREV 2 BAŞARIYLA TAMAMLANDI")
+print("=" * 60)
+print("✅ Renk histogramları çıkarıldı.")
+print("✅ LBP öznitelikleri çıkarıldı.")
+print("✅ HoG öznitelikleri çıkarıldı.")
+print("✅ L2 normalizasyonu gerçekleştirildi.")
+print("✅ Öznitelikler uç uca eklendi.")
+print("✅ Eğitim ve test matrisleri kaydedildi.")
+print("✅ Görsel sonuçlar oluşturuldu.")
+print("=" * 60)
